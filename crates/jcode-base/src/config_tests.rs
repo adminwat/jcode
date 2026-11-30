@@ -446,7 +446,10 @@ fn step_budget_parses_from_toml_and_defaults_to_unbounded() {
     // Every limit defaults OFF: adding the block must not silently cap an existing install.
     let d = Config::default().agents.step_budget;
     assert_eq!(d.limits(), Vec::<(&str, u64)>::new());
-    assert!(d.shared_pool, "the pool is shared unless an operator opts out");
+    assert!(
+        d.shared_pool,
+        "the pool is shared unless an operator opts out"
+    );
     assert!((d.soft_fraction - 0.8).abs() < f64::EPSILON);
 
     let cfg: Config = toml::from_str(
@@ -475,9 +478,10 @@ fn step_budget_parses_from_toml_and_defaults_to_unbounded() {
 
 #[test]
 fn step_budget_reserve_withholds_budget_until_the_verification_phase() {
-    let cfg: Config =
-        toml::from_str("[agents.step_budget]\nmax_steps = 100\nreserve_steps = 20\nsoft_fraction = 0.8\n")
-            .expect("step budget parses");
+    let cfg: Config = toml::from_str(
+        "[agents.step_budget]\nmax_steps = 100\nreserve_steps = 20\nsoft_fraction = 0.8\n",
+    )
+    .expect("step budget parses");
     let b = cfg.agents.step_budget;
 
     // A non-reserved phase sees 80 usable steps, so it winds down at 64 and is out at 80 --
@@ -516,7 +520,10 @@ fn step_budget_env_overrides_each_unit_independently() {
     crate::env::set_var("JCODE_STEP_BUDGET_MAX_TOOL_CALLS", "42");
     let mut cfg = Config::default();
     cfg.apply_env_overrides();
-    assert_eq!(cfg.agents.step_budget.limits(), vec![("max_tool_calls", 42)]);
+    assert_eq!(
+        cfg.agents.step_budget.limits(),
+        vec![("max_tool_calls", 42)]
+    );
 
     crate::env::set_var("JCODE_STEP_BUDGET_MAX_STEPS", "7");
     crate::env::set_var("JCODE_STEP_BUDGET_RESERVE_STEPS", "3");

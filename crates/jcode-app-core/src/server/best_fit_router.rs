@@ -116,7 +116,9 @@ fn policy_file_name() -> &'static str {
     "routing-policy.json"
 }
 
-fn first_existing(candidates: impl IntoIterator<Item = std::path::PathBuf>) -> Option<std::path::PathBuf> {
+fn first_existing(
+    candidates: impl IntoIterator<Item = std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
@@ -988,11 +990,7 @@ impl Policy {
     /// watermark steps one level down the ladder, floored at `min_effort`, and a phase listed in
     /// `never_below_for_phases` never drops below that floor -- the wind-down allowance is useless
     /// if the step-down breaks the step that proves the work.
-    pub(crate) fn effort_for(
-        &self,
-        phase: &str,
-        remaining: &HashMap<u64, f64>,
-    ) -> Option<String> {
+    pub(crate) fn effort_for(&self, phase: &str, remaining: &HashMap<u64, f64>) -> Option<String> {
         let ladder = self.effort_ladder();
         let base = self.phase_effort(phase)?;
         let mut idx = ladder.iter().position(|e| e == &base)?;
@@ -1010,7 +1008,10 @@ impl Policy {
             let Some(watermark) = w.get("remaining_fraction").and_then(Value::as_f64) else {
                 continue;
             };
-            if remaining.get(&window_s).is_some_and(|have| *have < watermark) {
+            if remaining
+                .get(&window_s)
+                .is_some_and(|have| *have < watermark)
+            {
                 crossed += 1;
             }
         }
