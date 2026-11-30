@@ -453,6 +453,48 @@ impl Config {
                 self.agents.swarm_stall_after_secs = parsed;
             }
         }
+        // Step budget. One override per unit so an operator can bound a single dimension (for
+        // example tool calls on a scripted run) without restating the others. Each var is read by
+        // a LITERAL `env::var("...")` on purpose: `config_env_fingerprint_tracks_every_apply_env_
+        // override_var` scans this source for literals, so a loop over a var-name array would hide
+        // every one of these keys from the fingerprint and from that guard.
+        if let Ok(v) = std::env::var("JCODE_STEP_BUDGET_MAX_STEPS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.agents.step_budget.max_steps = parsed;
+        }
+        if let Ok(v) = std::env::var("JCODE_STEP_BUDGET_MAX_TURNS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.agents.step_budget.max_turns = parsed;
+        }
+        if let Ok(v) = std::env::var("JCODE_STEP_BUDGET_MAX_ITERATIONS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.agents.step_budget.max_iterations = parsed;
+        }
+        if let Ok(v) = std::env::var("JCODE_STEP_BUDGET_MAX_TOOL_CALLS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.agents.step_budget.max_tool_calls = parsed;
+        }
+        if let Ok(v) = std::env::var("JCODE_STEP_BUDGET_RESERVE_STEPS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.agents.step_budget.reserve_steps = parsed;
+        }
+        if let Ok(v) = std::env::var("JCODE_STEP_BUDGET_SOFT_FRACTION")
+            && let Ok(parsed) = v.trim().parse::<f64>()
+            && parsed > 0.0
+            && parsed < 1.0
+        {
+            self.agents.step_budget.soft_fraction = parsed;
+        }
+        if let Ok(v) = std::env::var("JCODE_STEP_BUDGET_SHARED_POOL")
+            && let Some(parsed) = parse_env_bool(&v)
+        {
+            self.agents.step_budget.shared_pool = parsed;
+        }
         if let Ok(v) = std::env::var("JCODE_SWARM_STALL_NUDGE") {
             match v.trim().to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" | "on" => self.agents.swarm_stall_nudge = true,

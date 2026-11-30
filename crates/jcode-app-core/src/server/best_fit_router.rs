@@ -64,6 +64,18 @@ fn has_word(hay: &str, word: &str) -> bool {
     })
 }
 
+/// What a session may still do under the step budget.
+///
+/// `winding_down` is the soft ceiling: new breadth (`refuse`) is declined while the reserve keeps
+/// verification and ship spendable. `exhausted` means even the reserved phases are out. The two are
+/// separate because a hard stop at the ceiling is exactly what strands uncommitted work.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WindDown {
+    pub winding_down: bool,
+    pub exhausted: bool,
+    pub refuse: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpawnClass {
     pub tier: &'static str,
@@ -86,12 +98,92 @@ fn strs(v: &Value, ptr: &str) -> Vec<String> {
     }
 }
 
+/// Where the policy file lives, resolved by DISCOVERY rather than by naming one checkout.
+///
+/// Until 2026-11-30 this returned a single hardcoded `<home>/code/<one repo name>/...` path, so
+/// the policy was reachable from exactly one clone on one machine layout: a control-plane repo
+/// checked out anywhere else (a worktree, a different parent directory, a renamed fork, a CI
+/// runner) silently fell back to the built-in defaults, and `load()` cannot tell "no policy
+/// configured" from "policy present but not where I looked". Resolution order, first hit wins:
+///   1. `JCODE_ROUTING_POLICY` -- explicit path, or `off` to disable routing entirely.
+///   2. The config directory beside the live config file, so a runtime can carry its own policy.
+///   3. Upward from the current directory: any ancestor holding the policy file (covers every
+///      worktree and checkout location without naming one).
+///   4. Each configured control-plane search root, discovered from `JCODE_CONTROL_PLANE_DIRS`
+///      (colon-separated) when set, else every immediate child of the home workspace parents that
+///      contains the file. No repository name appears here: the file's own presence identifies it.
+fn policy_file_name() -> &'static str {
+    "routing-policy.json"
+}
+
+fn first_existing(candidates: impl IntoIterator<Item = std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn policy_from_ancestors() -> Option<std::path::PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    cwd.ancestors()
+        .map(|dir| dir.join(policy_file_name()))
+        .find(|p| p.is_file())
+}
+
+fn policy_from_search_roots() -> Option<std::path::PathBuf> {
+    let name = policy_file_name();
+    if let Ok(dirs) = std::env::var("JCODE_CONTROL_PLANE_DIRS")
+        && !dirs.trim().is_empty()
+    {
+        return first_existing(
+            dirs.split(':')
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| std::path::Path::new(d).join(name)),
+        );
+    }
+    // No roots configured: scan the immediate children of the home workspace parents. The parents
+    // themselves are read from the environment, so no directory name is compiled in.
+    let home = dirs::home_dir()?;
+    let parents = std::env::var("JCODE_WORKSPACE_PARENTS").unwrap_or_default();
+    let parents: Vec<std::path::PathBuf> = if parents.trim().is_empty() {
+        vec![home.clone()]
+    } else {
+        parents
+            .split(':')
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| home.join(d))
+            .collect()
+    };
+    for parent in parents {
+        let direct = parent.join(name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let Ok(entries) = std::fs::read_dir(&parent) else {
+            continue;
+        };
+        let mut hits: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join(name))
+            .filter(|p| p.is_file())
+            .collect();
+        hits.sort(); // deterministic pick when a machine holds several checkouts
+        if let Some(found) = hits.into_iter().next() {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn policy_path() -> Option<std::path::PathBuf> {
     match std::env::var("JCODE_ROUTING_POLICY") {
-        Ok(p) if p == "off" => None,
-        Ok(p) if !p.is_empty() => Some(p.into()),
-        _ => dirs::home_dir().map(|h| h.join("code/waterlux-claude-config/routing-policy.json")),
+        Ok(p) if p == "off" => return None,
+        Ok(p) if !p.is_empty() => return Some(p.into()),
+        _ => {}
     }
+    if let Ok(dir) = jcode_base::storage::jcode_dir()
+        && let Some(found) = first_existing([dir.join(policy_file_name())])
+    {
+        return Some(found);
+    }
+    policy_from_ancestors().or_else(policy_from_search_roots)
 }
 
 impl Policy {
@@ -840,6 +932,175 @@ impl Policy {
         strs(&self.raw, "/invariants/budget/over_budget_billing")
             .iter()
             .any(|x| x == b.as_str())
+    }
+
+    // ---- phase-aware effort -------------------------------------------------------------------
+    // Tiers pick a MODEL; nothing picked an EFFORT, so effort came from one global config pin
+    // (`agents.swarm_effort`) applied to every worker regardless of what the worker was doing,
+    // with the coordinator's own pin left unset and silently defaulting. These read the policy's
+    // `phases` block so the lifecycle phase decides depth and a low rolling quota lowers it.
+
+    fn effort_ladder(&self) -> Vec<String> {
+        strs(&self.raw, "/phases/effort_order")
+    }
+
+    /// Prompt -> lifecycle phase, by the policy's own marker lists in `phases.order` order.
+    pub(crate) fn classify_phase(&self, prompt: &str) -> String {
+        let p = prompt.to_lowercase();
+        let order = strs(&self.raw, "/phases/order");
+        for phase in &order {
+            for marker in strs(&self.raw, &format!("/phases/classify/{phase}/markers")) {
+                if has_word(&p, &marker) {
+                    return phase.clone();
+                }
+            }
+        }
+        self.raw
+            .pointer("/phases/default_phase")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| order.first().cloned())
+            .unwrap_or_default()
+    }
+
+    /// Reasoning effort for one phase, bounded by `phases.max_effort`.
+    pub(crate) fn phase_effort(&self, phase: &str) -> Option<String> {
+        let ladder = self.effort_ladder();
+        let want = self
+            .raw
+            .pointer(&format!("/phases/classify/{phase}/effort"))
+            .and_then(Value::as_str)?;
+        let idx = ladder.iter().position(|e| e == want)?;
+        let ceiling = self
+            .raw
+            .pointer("/phases/max_effort")
+            .and_then(Value::as_str)
+            .and_then(|c| ladder.iter().position(|e| e == c))
+            .unwrap_or(ladder.len().saturating_sub(1));
+        ladder.get(idx.min(ceiling)).cloned()
+    }
+
+    /// Effort after the rolling-quota low-watermarks are applied.
+    ///
+    /// `remaining` maps a policy window (`window_s`) to the share of that window still available,
+    /// as the live route usage reports it. A window absent from the map is NOT assumed spent: a
+    /// provider that does not report usage must not silently downgrade every session. Each crossed
+    /// watermark steps one level down the ladder, floored at `min_effort`, and a phase listed in
+    /// `never_below_for_phases` never drops below that floor -- the wind-down allowance is useless
+    /// if the step-down breaks the step that proves the work.
+    pub(crate) fn effort_for(
+        &self,
+        phase: &str,
+        remaining: &HashMap<u64, f64>,
+    ) -> Option<String> {
+        let ladder = self.effort_ladder();
+        let base = self.phase_effort(phase)?;
+        let mut idx = ladder.iter().position(|e| e == &base)?;
+        let windows = self
+            .raw
+            .pointer("/phases/quota_step_down/windows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut crossed = 0usize;
+        for w in &windows {
+            let Some(window_s) = w.get("window_s").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(watermark) = w.get("remaining_fraction").and_then(Value::as_f64) else {
+                continue;
+            };
+            if remaining.get(&window_s).is_some_and(|have| *have < watermark) {
+                crossed += 1;
+            }
+        }
+        idx = idx.saturating_sub(crossed);
+        let floor = self
+            .raw
+            .pointer("/phases/quota_step_down/min_effort")
+            .and_then(Value::as_str)
+            .and_then(|m| ladder.iter().position(|e| e == m));
+        if let Some(floor) = floor {
+            let protected = strs(&self.raw, "/phases/quota_step_down/never_below_for_phases")
+                .iter()
+                .any(|p| p == phase);
+            if protected || crossed > 0 {
+                idx = idx.max(floor);
+            }
+        }
+        ladder.get(idx).cloned()
+    }
+
+    // ---- hierarchical step budget + wind-down -------------------------------------------------
+
+    /// Step limits from the policy, as (pointer leaf, limit) pairs. Empty when unconfigured, so a
+    /// policy without the block behaves exactly as before rather than inventing a cap.
+    pub(crate) fn step_limits(&self) -> Vec<(&'static str, u64)> {
+        ["max_steps", "max_turns", "max_iterations", "max_tool_calls"]
+            .into_iter()
+            .filter_map(|k| {
+                self.num(&format!("/invariants/budget/steps/{k}"))
+                    .map(|v| (k, v))
+            })
+            .collect()
+    }
+
+    fn soft_fraction(&self) -> f64 {
+        self.raw
+            .pointer("/invariants/budget/steps/soft_fraction")
+            .and_then(Value::as_f64)
+            .filter(|f| *f > 0.0 && *f < 1.0)
+            .unwrap_or(1.0)
+    }
+
+    pub(crate) fn step_reserve(&self) -> u64 {
+        self.num("/invariants/budget/steps/reserve/steps")
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn reserve_phases(&self) -> Vec<String> {
+        strs(&self.raw, "/invariants/budget/steps/reserve/for_phases")
+    }
+
+    pub(crate) fn soft_ceiling_refusals(&self) -> Vec<String> {
+        strs(&self.raw, "/invariants/budget/steps/on_soft_ceiling/refuse")
+    }
+
+    /// Wind-down verdict for a session that has spent `used` of each metered step unit.
+    ///
+    /// `used` is keyed by the same leaf names `step_limits` returns, and is charged at the ROOT
+    /// session (`shared_state.step_pool_scope`), so a parallel worker spends from the same pool as
+    /// its coordinator -- without that, N workers multiply the burn by N and a per-agent cap reads
+    /// as a bound while bounding nothing.
+    pub(crate) fn wind_down(&self, used: &HashMap<String, u64>, phase: &str) -> WindDown {
+        let limits = self.step_limits();
+        if limits.is_empty() {
+            return WindDown::default();
+        }
+        let soft = self.soft_fraction();
+        let reserve = self.step_reserve();
+        let reserved_phase = self.reserve_phases().iter().any(|p| p == phase);
+        let mut verdict = WindDown::default();
+        for (key, limit) in limits {
+            let spent = used.get(key).copied().unwrap_or(0);
+            // The reserve is withheld from the general pool: non-reserved phases hit the ceiling
+            // `reserve` steps early, which is what leaves budget for proving and shipping.
+            let usable = if reserved_phase {
+                limit
+            } else {
+                limit.saturating_sub(reserve)
+            };
+            if spent >= usable {
+                verdict.exhausted = true;
+            }
+            if (spent as f64) >= (usable as f64) * soft {
+                verdict.winding_down = true;
+            }
+        }
+        if verdict.winding_down {
+            verdict.refuse = self.soft_ceiling_refusals();
+        }
+        verdict
     }
 
     /// Env override for a tier: `JCODE_ROUTE_TIER_MODEL_<TIER>` (upper-case tier).
