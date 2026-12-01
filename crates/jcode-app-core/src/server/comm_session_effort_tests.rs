@@ -4,27 +4,61 @@ fn swarm_spawn_effort_prefers_explicit_then_config_pin_then_inherit() {
 
     // Explicit spawn argument wins over the config pin (#1165).
     assert_eq!(
-        resolve_swarm_spawn_effort(Some("low"), Some("medium")),
+        resolve_swarm_spawn_effort(Some("low"), Some("medium"), None),
         Some("low".to_string())
     );
     // A missing or blank spawn argument falls back to `agents.swarm_effort`.
     assert_eq!(
-        resolve_swarm_spawn_effort(None, Some("medium")),
+        resolve_swarm_spawn_effort(None, Some("medium"), None),
         Some("medium".to_string())
     );
     assert_eq!(
-        resolve_swarm_spawn_effort(Some("  "), Some(" medium ")),
+        resolve_swarm_spawn_effort(Some("  "), Some(" medium "), None),
         Some("medium".to_string())
     );
-    // With neither, workers default to low effort.
+    // With neither, and no task text for the policy to classify, workers default to low effort.
     assert_eq!(
-        resolve_swarm_spawn_effort(None, None),
+        resolve_swarm_spawn_effort(None, None, None),
         Some("low".to_string())
     );
     assert_eq!(
-        resolve_swarm_spawn_effort(Some(""), Some("")),
+        resolve_swarm_spawn_effort(Some(""), Some(""), None),
         Some("low".to_string())
     );
+}
+
+/// The policy layer sits BELOW both explicit inputs and ABOVE the floor. Routing is switched off
+/// here so the case is about precedence rather than about whichever policy the host carries: with
+/// no policy reachable, a task string must still land on the documented floor instead of an
+/// invented level.
+#[test]
+fn policy_phase_effort_sits_below_explicit_inputs_and_above_the_floor() {
+    use super::super::resolve_swarm_spawn_effort;
+
+    // `off` is the policy's own documented kill switch, so this pins PRECEDENCE rather than
+    // whichever routing-policy.json the host happens to carry. Restored below.
+    let prev = std::env::var_os("JCODE_ROUTING_POLICY");
+    unsafe { std::env::set_var("JCODE_ROUTING_POLICY", "off") };
+
+    // Explicit inputs still win even when a task is supplied.
+    assert_eq!(
+        resolve_swarm_spawn_effort(Some("high"), None, Some("plan the architecture")),
+        Some("high".to_string())
+    );
+    assert_eq!(
+        resolve_swarm_spawn_effort(None, Some("medium"), Some("plan the architecture")),
+        Some("medium".to_string())
+    );
+    // No policy reachable: the documented floor, never a guess.
+    assert_eq!(
+        resolve_swarm_spawn_effort(None, None, Some("plan the architecture")),
+        Some("low".to_string())
+    );
+
+    match prev {
+        Some(v) => unsafe { std::env::set_var("JCODE_ROUTING_POLICY", v) },
+        None => unsafe { std::env::remove_var("JCODE_ROUTING_POLICY") },
+    }
 }
 
 #[test]

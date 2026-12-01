@@ -67,6 +67,9 @@ fn has_word(hay: &str, word: &str) -> bool {
 /// Phase-aware effort and the hierarchical step budget: the "how much" half of routing.
 #[path = "best_fit_router_budget.rs"]
 mod budget;
+pub(crate) use budget::gate_spawn;
+#[cfg(test)]
+use budget::{SPAWN_CAPABILITY, SPAWN_STEP_UNIT};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpawnClass {
@@ -692,6 +695,11 @@ pub(crate) struct SharedState {
     /// session id -> metered tokens dispatched
     #[serde(default)]
     pub metered_tokens: HashMap<String, u64>,
+    /// ROOT session id -> unit name -> units spent by that whole session tree.
+    /// Keyed by the root, not the agent, so N parallel workers share one pool
+    /// instead of each getting its own (`shared_state.step_pool_scope`).
+    #[serde(default)]
+    pub steps: HashMap<String, HashMap<String, u64>>,
     /// session id -> (routed model spec, route id) the user picked by hand.
     /// Wins over automatic routing and tier classification until its route's
     /// breaker opens; restored automatically once that cooldown expires.
