@@ -918,6 +918,51 @@ fn step_budget_winds_down_before_the_ceiling_and_reserves_the_proving_phases() {
 }
 
 #[test]
+fn the_spawn_brake_token_and_unit_are_ones_the_policy_actually_emits() {
+    // The defect this pins: the spawn brake tested `"new_spawns"` and charged `"spawns"`, neither
+    // of which the policy emits, so fan-out was uncapped while every suite stayed green. Both
+    // constants are checked against the policy's own vocabulary rather than a copy of it.
+    let p = Policy::from_json(POLICY).unwrap();
+
+    assert!(
+        p.soft_ceiling_refusals()
+            .iter()
+            .any(|r| r == SPAWN_CAPABILITY),
+        "SPAWN_CAPABILITY {SPAWN_CAPABILITY:?} is not in on_soft_ceiling.refuse {:?}",
+        p.soft_ceiling_refusals()
+    );
+    assert!(
+        p.step_limits().iter().any(|(k, _)| *k == SPAWN_STEP_UNIT),
+        "SPAWN_STEP_UNIT {SPAWN_STEP_UNIT:?} is not a metered limit {:?}",
+        p.step_limits()
+    );
+
+    // And the brake fires on the real verdict. The spend is DISCOVERED, not computed from a copy
+    // of `soft_fraction`: walk up until the non-reserved phase winds down, which is exactly the
+    // moment the spawn path asks its question. A synonym answers false and the brake never engages.
+    let (_, limit) = p.step_limits()[0];
+    let spend = |n: u64| HashMap::from([(SPAWN_STEP_UNIT.to_string(), n)]);
+    let at = (0..=limit)
+        .find(|n| p.wind_down(&spend(*n), "execution").winding_down)
+        .expect("a configured limit must wind down somewhere below its ceiling");
+    let v = p.wind_down(&spend(at), "execution");
+    assert!(
+        v.refuses(SPAWN_CAPABILITY),
+        "the soft ceiling must refuse {SPAWN_CAPABILITY}, got {:?}",
+        v.refuse
+    );
+    // The same spend leaves the reserved phases below THEIR soft ceiling, so the work in flight can
+    // still open the workers it needs to be proven and shipped. That is the reserve's whole point.
+    for phase in p.reserve_phases() {
+        let r = p.wind_down(&spend(at), &phase);
+        assert!(
+            !r.refuses(SPAWN_CAPABILITY) && !r.exhausted,
+            "{phase} must keep its reserved spawn budget at {at}, got {r:?}"
+        );
+    }
+}
+
+#[test]
 fn step_budget_is_absent_without_the_policy_block_rather_than_capping_at_zero() {
     // A policy with no steps block must not invent a bound: an existing install keeps working.
     let mut doc: Value = serde_json::from_str(POLICY).unwrap();

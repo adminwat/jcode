@@ -20,6 +20,25 @@ pub(crate) struct WindDown {
     pub refuse: Vec<String>,
 }
 
+impl WindDown {
+    /// Does the soft ceiling refuse `capability`?
+    ///
+    /// The policy names CAPABILITY CLASSES, not tool names, and every comparison against that
+    /// vocabulary goes through here: a brake that spelled the token inline read as a bound while
+    /// testing a string the policy never emits, so fan-out stayed uncapped with every suite green.
+    pub(crate) fn refuses(&self, capability: &str) -> bool {
+        self.refuse.iter().any(|r| r == capability)
+    }
+}
+
+/// The policy's capability class for opening another worker, and the step unit a spawn charges.
+///
+/// Both are the policy's own spelling (`invariants.budget.steps.on_soft_ceiling.refuse` and the
+/// metered `max_*` leaves), named here once so a caller cannot invent a synonym that silently
+/// matches nothing.
+pub(crate) const SPAWN_CAPABILITY: &str = "subagent_spawn";
+pub(crate) const SPAWN_STEP_UNIT: &str = "max_steps";
+
 impl Policy {
     // ---- phase-aware effort -------------------------------------------------------------------
     // Tiers pick a MODEL; nothing picked an EFFORT, so effort came from one global config pin
@@ -188,4 +207,43 @@ impl Policy {
         }
         verdict
     }
+}
+
+/// Charge one `unit` to `root_session`'s pool and report what that tree may still do.
+///
+/// This is the LIVE reader of the step budget: everything above computes from a policy and a count,
+/// and without a caller the whole block would be dead code that merely reads as a bound. `phase`
+/// comes from [`Policy::classify_phase`], so verification and ship keep spending the reserve. No
+/// policy, or unreadable shared state, means no bound rather than one nobody can account for.
+pub(crate) fn charge_step(root_session: &str, unit: &str, phase: &str) -> WindDown {
+    let Some(policy) = Policy::load() else {
+        return WindDown::default();
+    };
+    let used = super::with_state(|st| {
+        let pool = st.steps.entry(root_session.to_string()).or_default();
+        *pool.entry(unit.to_string()).or_insert(0) += 1;
+        pool.clone()
+    });
+    used.map(|used| policy.wind_down(&used, phase))
+        .unwrap_or_default()
+}
+
+/// Charge one spawn to `root_session`'s pool and refuse it when the tree is winding down.
+///
+/// Refuses only what the policy names as new breadth: the reserve stays spendable, so a session at
+/// its soft ceiling can still finish, verify and ship the work it already started. `task` is the
+/// worker's own prompt, which is what decides the phase. An absent policy charges nothing and
+/// refuses nothing. Lives here, with [`SPAWN_CAPABILITY`] and [`SPAWN_STEP_UNIT`], so the spawn
+/// path cannot spell either token itself -- the defect this replaces was exactly that.
+pub(crate) fn gate_spawn(root_session: &str, task: &str) -> anyhow::Result<()> {
+    let phase = Policy::load()
+        .map(|p| p.classify_phase(task))
+        .unwrap_or_default();
+    if charge_step(root_session, SPAWN_STEP_UNIT, &phase).refuses(SPAWN_CAPABILITY) {
+        anyhow::bail!(
+            "step budget: this session tree is winding down, so no new workers are spawned. \
+             Its reserve is held for verifying and shipping the work already in flight."
+        );
+    }
+    Ok(())
 }
