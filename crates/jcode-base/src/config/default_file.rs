@@ -648,6 +648,28 @@ swarm_spawn_mode = "inline"
 # Env override: JCODE_SWARM_MAX_CONCURRENT_AGENTS
 swarm_max_concurrent_agents = 32
 #
+# --- Step budget: on-cap work limits for one SESSION TREE ---------------------
+# The metered-token budget bounds PAID spend only, and spills onto the on-cap
+# subscription seat when exhausted, so a sustained high-effort loop previously
+# had no limit in the unit it actually burns. These do, and they are shared:
+# a spawned worker charges the ROOT session's pool (shared_pool), so parallel
+# workers cannot multiply the burn. 0 = that limit is off.
+# Env overrides: JCODE_STEP_BUDGET_MAX_STEPS / _MAX_TURNS / _MAX_ITERATIONS /
+#                _MAX_TOOL_CALLS / _RESERVE_STEPS / _SOFT_FRACTION / _SHARED_POOL
+# [agents.step_budget]
+# max_steps = 400
+# max_turns = 120
+# max_iterations = 200
+# max_tool_calls = 600
+#
+# Wind-down, not a kill: at soft_fraction of any limit the session stops opening
+# new breadth (broad discovery, new spawns, fan-out) while reserve_steps stay
+# spendable by the verification and ship phases, so in-flight work is always
+# provable and mergeable instead of stranded mid-edit.
+# soft_fraction = 0.8
+# reserve_steps = 60
+# shared_pool = true
+#
 # Stalled-worker watchdog. A running worker with no streamed tokens, tool
 # events, or task heartbeats for this many seconds (and no tool currently
 # executing) is flagged as stalled in swarm status and its coordinator is

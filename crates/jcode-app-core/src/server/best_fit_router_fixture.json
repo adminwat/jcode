@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "_doc": "Best-fit model routing policy, read by jcode at swarm dispatch and list_models (crates/jcode-app-core/src/server/best_fit_router.rs). Provider-, model- and family-agnostic: routes are classified only from live list_models metadata (api_method, cheapness.billing_kind, detail). Tests: scripts/test-routing-policy.sh.",
+  "_doc": "Best-fit model routing policy, read by jcode at swarm dispatch, list_models, manual pin and failover (crates/jcode-app-core/src/server/best_fit_router.rs). Provider-, model- and family-agnostic: routes are classified only from live list_models metadata (api_method, cheapness.billing_kind, detail). Tests: scripts/test-routing-policy.sh.",
   "billing": {
     "allow": [
       "subscription",
@@ -115,13 +115,36 @@
   },
   "stickiness": {
     "pin": "per_session_per_tier",
-    "exclusion_ttl_s": 600,
     "step_down_on": [
       "429",
       "cap_exhausted",
       "timeout"
     ],
-    "max_step_downs": 3
+    "max_step_downs": 3,
+    "_doc": "pin=per_session_per_tier is the AUTO pin (selection_mode auto_tier): a tier reuses its route until a step_down_on reason. manual_pin (selection_mode manual_pin) is the operator's picker choice: it beats tier classification for every tier of that session and steps aside only while its route's breaker is open (an active 429/timeout with a non-expired cooldown_until); it is restored automatically at the next turn once cooldown_until has passed. A step-down exclusion lasts exclusion_ttl_s, never forever.",
+    "exclusion_ttl_s": 600,
+    "manual_pin": {
+      "scope": "per_session",
+      "overrides": [
+        "deep_architecture",
+        "code_execution",
+        "parallel_shard",
+        "lightweight_local"
+      ],
+      "fallback_only_when": "breaker_open",
+      "restore_on_cooldown_expiry": true,
+      "triggers": [
+        "manual_pin",
+        "tier_route",
+        "rate_limit_429",
+        "cooldown_recovered"
+      ],
+      "status": {
+        "pinned": "Pinned: <model>",
+        "auto": "Auto (<tier>): <model>",
+        "throttled": "Throttled (<model>, resets <HH:MM:SS>) -> Fallback: <fallback_model>"
+      }
+    }
   },
   "telemetry": {
     "path": "~/.jcode/logs/hook-telemetry.jsonl",
@@ -162,6 +185,95 @@
     "read_only_tier": "parallel_shard",
     "small_read_only_tier": "lightweight_local"
   },
+  "phases": {
+    "_doc": "Lifecycle phase -> reasoning effort. Replaces the blunt global config pins (a single agents.swarm_effort for every worker and an unset coordinator effort): planning gets bounded high reasoning because a wrong plan is re-executed, while execution, verification and ship run at the mid tier because their correctness is decided by the tests, not by the depth of the reasoning. `markers` classify a prompt the same way swarm_classification does; the first phase whose marker matches wins, in the listed order, and `default_phase` carries a prompt that matches none. Effort names are the levels the runtimes already accept, so no model or provider is named here.",
+    "order": [
+      "planning",
+      "verification",
+      "ship",
+      "execution"
+    ],
+    "default_phase": "execution",
+    "classify": {
+      "planning": {
+        "effort": "high",
+        "markers": [
+          "plan",
+          "design",
+          "architect",
+          "rfc",
+          "investigate",
+          "audit",
+          "explore",
+          "research"
+        ]
+      },
+      "execution": {
+        "effort": "medium",
+        "markers": [
+          "implement",
+          "write",
+          "edit",
+          "refactor",
+          "migrate",
+          "patch",
+          "fix"
+        ]
+      },
+      "verification": {
+        "effort": "medium",
+        "markers": [
+          "test",
+          "verify",
+          "lint",
+          "check",
+          "parity",
+          "review",
+          "falsify"
+        ]
+      },
+      "ship": {
+        "effort": "medium",
+        "markers": [
+          "ship",
+          "commit",
+          "merge",
+          "release",
+          "deploy"
+        ]
+      }
+    },
+    "effort_order": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "max_effort": "high",
+    "_max_effort_doc": "Ceiling applied after phase classification: planning is bounded high reasoning, never the top level, because the top level is an operator decision rather than a routing one.",
+    "quota_step_down": {
+      "_doc": "Effort steps DOWN one level in effort_order per crossed low-watermark, so a session near a rolling subscription limit keeps working at lower depth instead of exhausting the window. Windows are named by their own rolling duration in seconds, so no provider's reset schedule is encoded. `remaining_fraction` is the share of the window still available, read from the route's live usage; a window whose usage the provider does not report is skipped rather than assumed spent.",
+      "windows": [
+        {
+          "window_s": 18000,
+          "remaining_fraction": 0.25
+        },
+        {
+          "window_s": 604800,
+          "remaining_fraction": 0.15
+        }
+      ],
+      "min_effort": "low",
+      "never_below_for_phases": [
+        "verification",
+        "ship"
+      ],
+      "_never_below_doc": "Verification and ship never step below min_effort even when both watermarks are crossed: the wind-down allowance exists so in-flight work can be proven and merged, and a step-down that breaks the proving step strands the work it was protecting."
+    }
+  },
   "invariants": {
     "precedence": [
       "explicit_call_arg",
@@ -182,7 +294,8 @@
       "cooldown_s": 120,
       "backoff": {
         "factor": 2,
-        "max_cooldown_s": 1800
+        "max_cooldown_s": 1800,
+        "_doc": "nth consecutive trip of the same route within max_cooldown_s waits cooldown_s*factor^(n-1), capped; a recovered route resets to n=0"
       }
     },
     "catalog": {
@@ -194,11 +307,39 @@
         "local",
         "subscription",
         "oauth"
-      ]
+      ],
+      "_steps_doc": "The token cap above bounds METERED spend only, and its over_budget_billing spill target is the on-cap subscription/oauth seat -- so before this block there was no bound at all on a sustained on-cap loop, and no step, turn, iteration or tool-call limit existed anywhere in the runtime. `steps` adds that bound in the unit the loop actually burns. The pool is HIERARCHICAL: a spawned worker's steps are charged to the root session's pool (shared_state.step_pool_scope), so N parallel workers cannot multiply the burn by N -- the defect a per-agent cap would leave open.",
+      "steps": {
+        "pool_scope": "root_session",
+        "max_steps": 400,
+        "max_turns": 120,
+        "max_iterations": 200,
+        "max_tool_calls": 600,
+        "soft_fraction": 0.8,
+        "_soft_doc": "At soft_fraction of ANY limit the session enters wind-down instead of stopping: on_soft_ceiling actions are refused so no new breadth is opened, while the reserve below keeps the work provable and shippable. A hard stop at the ceiling is what strands uncommitted edits, so the ceiling is a narrowing, not a kill.",
+        "on_soft_ceiling": {
+          "refuse": [
+            "broad_discovery",
+            "subagent_spawn",
+            "fan_out"
+          ],
+          "_refuse_doc": "Named capability classes, not tool names: a runtime maps its own tools onto them, so no harness's tool vocabulary is encoded in the policy."
+        },
+        "reserve": {
+          "steps": 60,
+          "for_phases": [
+            "verification",
+            "ship"
+          ],
+          "_doc": "Steps held back from the pool and spendable only by the verification and ship phases (the policy's own phases.classify markers decide which, so `test`, `lint`, `parity` and `ship` are covered without naming a command). The reserve is what makes the ceiling safe: in-flight work always has budget left to be proven and merged."
+        }
+      }
     },
     "shared_state": {
       "path": "~/.jcode/state/router-state.json",
-      "stale_pid_cleanup": true
+      "stale_pid_cleanup": true,
+      "step_pool_scope": "root_session",
+      "lock": "flock on router-state.lock; atomic tmp+rename writes; expired breakers, dead-pid slots and expired exclusions are dropped on every read"
     }
   }
 }

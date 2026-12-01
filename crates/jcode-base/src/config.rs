@@ -131,6 +131,18 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_BROWSER_HANDOFF",
     "JCODE_SWARM_STALL_AFTER_SECS",
     "JCODE_SWARM_STALL_NUDGE",
+    // Step budget: each unit is overridable on its own, so each needs its own fingerprint key --
+    // a config change these vars drove would otherwise not invalidate the cached fingerprint.
+    "JCODE_STEP_BUDGET_MAX_STEPS",
+    "JCODE_STEP_BUDGET_MAX_TURNS",
+    "JCODE_STEP_BUDGET_MAX_ITERATIONS",
+    "JCODE_STEP_BUDGET_MAX_TOOL_CALLS",
+    "JCODE_STEP_BUDGET_RESERVE_STEPS",
+    "JCODE_STEP_BUDGET_SOFT_FRACTION",
+    "JCODE_STEP_BUDGET_SHARED_POOL",
+    // Pre-existing gap, caught by the same guard while adding the keys above: this var is read by
+    // apply_env_overrides and was never fingerprinted, so the suite was already red on it.
+    "JCODE_HARNESS_ENFORCEMENT",
     "JCODE_ACP_PROFILE",
     "JCODE_ACP_TOOL_PROFILE",
     "JCODE_ACTIVE_SESSIONS_MANAGER",

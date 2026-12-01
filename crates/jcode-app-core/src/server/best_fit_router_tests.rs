@@ -752,3 +752,250 @@ fn swarm_dispatch_event_has_non_null_reason_mutating_files() {
         assert_eq!(ev["files"], serde_json::json!(["readme.md"]));
     }
 }
+
+// ---- phase-aware effort ----------------------------------------------------------------------
+// The audited gap: tiers chose a MODEL and nothing chose an EFFORT, so one global config pin
+// applied the same depth to planning, execution and verification alike.
+
+#[test]
+fn phase_classification_reads_the_policy_markers_and_falls_back_to_the_default_phase() {
+    let p = Policy::from_json(POLICY).unwrap();
+    assert_eq!(
+        p.classify_phase("Plan the migration before touching code"),
+        "planning"
+    );
+    assert_eq!(
+        p.classify_phase("Run the test suite and verify parity"),
+        "verification"
+    );
+    assert_eq!(p.classify_phase("Ship the branch and merge it"), "ship");
+    assert_eq!(p.classify_phase("Implement the handler"), "execution");
+    // No marker at all: the policy's default_phase decides, never an empty string.
+    let phase = p.classify_phase("hello there");
+    assert_eq!(phase, "execution");
+    assert!(p.phase_effort(&phase).is_some());
+}
+
+#[test]
+fn planning_reasons_deeper_than_execution_and_verification_but_stays_under_the_ceiling() {
+    let p = Policy::from_json(POLICY).unwrap();
+    let ladder = strs(&p.raw, "/phases/effort_order");
+    let idx = |e: &str| {
+        ladder
+            .iter()
+            .position(|x| x == e)
+            .expect("level on the ladder")
+    };
+
+    let planning = p.phase_effort("planning").unwrap();
+    let execution = p.phase_effort("execution").unwrap();
+    let verification = p.phase_effort("verification").unwrap();
+    let ship = p.phase_effort("ship").unwrap();
+
+    assert!(
+        idx(&planning) > idx(&execution),
+        "planning must reason deeper than execution"
+    );
+    assert_eq!(
+        execution, verification,
+        "execution and verification share the mid tier"
+    );
+    assert_eq!(verification, ship);
+    // Bounded: planning is never routed to the top of the ladder.
+    assert!(
+        idx(&planning) < ladder.len() - 1,
+        "planning effort is bounded, not maximal"
+    );
+}
+
+#[test]
+fn quota_low_watermarks_step_effort_down_but_never_break_verification_or_ship() {
+    let p = Policy::from_json(POLICY).unwrap();
+    let ladder = strs(&p.raw, "/phases/effort_order");
+    let idx = |e: &str| ladder.iter().position(|x| x == e).unwrap();
+    let windows: Vec<u64> = p
+        .raw
+        .pointer("/phases/quota_step_down/windows")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|w| w["window_s"].as_u64().unwrap())
+        .collect();
+    let floor = p
+        .raw
+        .pointer("/phases/quota_step_down/min_effort")
+        .and_then(Value::as_str)
+        .unwrap();
+
+    // Plenty of quota left: the phase keeps its own effort.
+    let healthy: HashMap<u64, f64> = windows.iter().map(|w| (*w, 0.9)).collect();
+    assert_eq!(
+        p.effort_for("planning", &healthy).unwrap(),
+        p.phase_effort("planning").unwrap()
+    );
+
+    // One window crossed: one step down.
+    let mut one = healthy.clone();
+    one.insert(windows[0], 0.01);
+    let stepped = p.effort_for("planning", &one).unwrap();
+    assert!(
+        idx(&stepped) < idx(&p.phase_effort("planning").unwrap()),
+        "a crossed low-watermark must lower effort, got {stepped}"
+    );
+
+    // Both windows crossed: still never below the floor, and the phases that PROVE and SHIP the
+    // work keep at least the floor so the wind-down cannot strand in-flight work.
+    let spent: HashMap<u64, f64> = windows.iter().map(|w| (*w, 0.0)).collect();
+    for phase in ["planning", "execution", "verification", "ship"] {
+        let e = p.effort_for(phase, &spent).unwrap();
+        assert!(
+            idx(&e) >= idx(floor),
+            "{phase} dropped below the floor: {e}"
+        );
+    }
+
+    // An unreported window is NOT assumed spent: a provider without usage data must not
+    // silently downgrade every session.
+    let unknown: HashMap<u64, f64> = HashMap::new();
+    assert_eq!(
+        p.effort_for("planning", &unknown).unwrap(),
+        p.phase_effort("planning").unwrap()
+    );
+}
+
+// ---- hierarchical step budget + wind-down ----------------------------------------------------
+
+#[test]
+fn step_budget_winds_down_before_the_ceiling_and_reserves_the_proving_phases() {
+    let p = Policy::from_json(POLICY).unwrap();
+    let limits = p.step_limits();
+    assert!(!limits.is_empty(), "the policy must declare step limits");
+    let (unit, limit) = limits[0];
+    let reserve = p.step_reserve();
+    assert!(
+        reserve > 0 && reserve < limit,
+        "reserve must be a real slice of the pool"
+    );
+
+    let used = |n: u64| HashMap::from([(unit.to_string(), n)]);
+
+    // Fresh session: nothing refused.
+    let fresh = p.wind_down(&used(0), "execution");
+    assert!(!fresh.winding_down && !fresh.exhausted);
+    assert!(fresh.refuse.is_empty());
+
+    // Past the soft ceiling of the NON-reserved pool: wind down, refuse new breadth, but not
+    // exhausted -- the work in flight can still finish.
+    let usable = limit - reserve;
+    let soft = p.wind_down(&used(usable), "execution");
+    assert!(
+        soft.winding_down && soft.exhausted,
+        "non-reserved phase is out at the usable ceiling"
+    );
+    assert!(
+        soft.refuse.iter().any(|r| r == "subagent_spawn")
+            && soft.refuse.iter().any(|r| r == "fan_out"),
+        "the soft ceiling must refuse new spawns and fan-out, got {:?}",
+        soft.refuse
+    );
+
+    // The SAME spend leaves the reserved phases with room: that is the wind-down allowance.
+    for phase in p.reserve_phases() {
+        let v = p.wind_down(&used(usable), &phase);
+        assert!(
+            !v.exhausted,
+            "{phase} must still have reserved budget at the usable ceiling"
+        );
+    }
+
+    // Only at the true ceiling are the reserved phases out too.
+    for phase in p.reserve_phases() {
+        assert!(
+            p.wind_down(&used(limit), &phase).exhausted,
+            "{phase} at the hard ceiling"
+        );
+    }
+}
+
+#[test]
+fn the_spawn_brake_token_and_unit_are_ones_the_policy_actually_emits() {
+    // The defect this pins: the spawn brake tested `"new_spawns"` and charged `"spawns"`, neither
+    // of which the policy emits, so fan-out was uncapped while every suite stayed green. Both
+    // constants are checked against the policy's own vocabulary rather than a copy of it.
+    let p = Policy::from_json(POLICY).unwrap();
+
+    assert!(
+        p.soft_ceiling_refusals()
+            .iter()
+            .any(|r| r == SPAWN_CAPABILITY),
+        "SPAWN_CAPABILITY {SPAWN_CAPABILITY:?} is not in on_soft_ceiling.refuse {:?}",
+        p.soft_ceiling_refusals()
+    );
+    assert!(
+        p.step_limits().iter().any(|(k, _)| *k == SPAWN_STEP_UNIT),
+        "SPAWN_STEP_UNIT {SPAWN_STEP_UNIT:?} is not a metered limit {:?}",
+        p.step_limits()
+    );
+
+    // And the brake fires on the real verdict. The spend is DISCOVERED, not computed from a copy
+    // of `soft_fraction`: walk up until the non-reserved phase winds down, which is exactly the
+    // moment the spawn path asks its question. A synonym answers false and the brake never engages.
+    let (_, limit) = p.step_limits()[0];
+    let spend = |n: u64| HashMap::from([(SPAWN_STEP_UNIT.to_string(), n)]);
+    let at = (0..=limit)
+        .find(|n| p.wind_down(&spend(*n), "execution").winding_down)
+        .expect("a configured limit must wind down somewhere below its ceiling");
+    let v = p.wind_down(&spend(at), "execution");
+    assert!(
+        v.refuses(SPAWN_CAPABILITY),
+        "the soft ceiling must refuse {SPAWN_CAPABILITY}, got {:?}",
+        v.refuse
+    );
+    // The same spend leaves the reserved phases below THEIR soft ceiling, so the work in flight can
+    // still open the workers it needs to be proven and shipped. That is the reserve's whole point.
+    for phase in p.reserve_phases() {
+        let r = p.wind_down(&spend(at), &phase);
+        assert!(
+            !r.refuses(SPAWN_CAPABILITY) && !r.exhausted,
+            "{phase} must keep its reserved spawn budget at {at}, got {r:?}"
+        );
+    }
+}
+
+#[test]
+fn step_budget_is_absent_without_the_policy_block_rather_than_capping_at_zero() {
+    // A policy with no steps block must not invent a bound: an existing install keeps working.
+    let mut doc: Value = serde_json::from_str(POLICY).unwrap();
+    doc["invariants"]["budget"]
+        .as_object_mut()
+        .unwrap()
+        .remove("steps");
+    let p = Policy::from_json(&doc.to_string()).unwrap();
+    assert!(p.step_limits().is_empty());
+    let v = p.wind_down(
+        &HashMap::from([("max_steps".to_string(), u64::MAX)]),
+        "execution",
+    );
+    assert!(
+        !v.winding_down && !v.exhausted,
+        "no block means no cap, not a cap of zero"
+    );
+}
+
+#[test]
+fn policy_path_prefers_an_explicit_override_and_can_be_switched_off() {
+    // The hardcoded single-checkout path is gone; `off` and an explicit path still win.
+    let _guard = jcode_base::storage::lock_test_env();
+    let prev = std::env::var_os("JCODE_ROUTING_POLICY");
+    jcode_base::env::set_var("JCODE_ROUTING_POLICY", "off");
+    assert!(policy_path().is_none(), "`off` disables routing");
+    let tmp = std::env::temp_dir().join("jcode-policy-path-probe.json");
+    std::fs::write(&tmp, POLICY).unwrap();
+    jcode_base::env::set_var("JCODE_ROUTING_POLICY", tmp.to_string_lossy().as_ref());
+    assert_eq!(policy_path().as_deref(), Some(tmp.as_path()));
+    match prev {
+        Some(v) => jcode_base::env::set_var("JCODE_ROUTING_POLICY", v.to_string_lossy().as_ref()),
+        None => jcode_base::env::remove_var("JCODE_ROUTING_POLICY"),
+    }
+    let _ = std::fs::remove_file(&tmp);
+}

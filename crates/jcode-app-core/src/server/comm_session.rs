@@ -3,7 +3,7 @@ use super::swarm_mutation_state::{
     PersistedSwarmMutationResponse, SwarmMutationRuntime, begin_or_replay, finish_request,
     request_key,
 };
-use super::turn_failover::process_reserved_locked_message_with_server_failover;
+use super::turn_failover::{best_fit_router, process_reserved_locked_message_with_server_failover};
 use super::{
     SessionInterruptQueues, SwarmEvent, SwarmEventType, SwarmMember, SwarmState, VersionedPlan,
     broadcast_swarm_plan, broadcast_swarm_status, create_headless_session, fanout_session_event,
@@ -363,7 +363,7 @@ async fn register_visible_spawned_member(
 /// otherwise workers run at [`DEFAULT_SWARM_WORKER_EFFORT`].
 #[path = "spawn_policy.rs"]
 mod spawn_policy;
-use spawn_policy::inherit_coordinator_selection;
+use spawn_policy::{inherit_coordinator_selection, log_spawn_resolution};
 pub(super) use spawn_policy::{
     is_inherit_sentinel, resolve_swarm_spawn_effort, resolve_swarm_spawn_mode,
 };
@@ -399,8 +399,10 @@ pub(super) async fn spawn_swarm_agent(
     agents_config
         .validate_swarm_model_request(requested_model.as_deref())
         .map_err(anyhow::Error::msg)?;
+    let spawn_task = initial_message.as_deref().unwrap_or("");
+    best_fit_router::gate_spawn(req_session_id, spawn_task)?;
     let requested_model = registry_requested_model(
-        (requested_model, initial_message.as_deref().unwrap_or("")),
+        (requested_model, spawn_task),
         agents_config.swarm_model_registry,
         req_session_id,
         sessions,
@@ -430,20 +432,18 @@ pub(super) async fn spawn_swarm_agent(
     let spawn_effort = resolve_swarm_spawn_effort(
         requested_effort.as_deref(),
         agents_config.swarm_effort.as_deref(),
+        Some(spawn_task),
     );
-    crate::logging::info(&format!(
-        "Swarm spawn model resolution: requested_model={:?} requested_effort={:?} configured_swarm_effort={:?} configured_swarm_model={:?} coordinator_model={:?} coordinator_provider_key={:?} coordinator_route={:?} -> spawn_model={:?} spawn_provider_key={:?} spawn_route={:?}",
-        requested_model,
-        requested_effort,
-        agents_config.swarm_effort,
-        configured_swarm_model,
-        coordinator.model,
-        coordinator.provider_key,
-        coordinator.route_api_method,
-        spawn_model,
-        spawn_provider_key,
-        spawn_route_api_method,
-    ));
+    log_spawn_resolution(
+        (
+            requested_model.as_deref(),
+            requested_effort.as_deref(),
+            agents_config.swarm_effort.as_deref(),
+            configured_swarm_model.as_deref(),
+        ),
+        &coordinator,
+        (&spawn_model, &spawn_provider_key, &spawn_route_api_method),
+    );
 
     // Validate the explicit lane before allocating or launching a worker.
     let mut startup_message = if let Some(lane_id) = lane_id.as_deref() {
