@@ -67,9 +67,9 @@ fn has_word(hay: &str, word: &str) -> bool {
 /// Phase-aware effort and the hierarchical step budget: the "how much" half of routing.
 #[path = "best_fit_router_budget.rs"]
 mod budget;
-pub(crate) use budget::gate_spawn;
 #[cfg(test)]
-use budget::{SPAWN_CAPABILITY, SPAWN_STEP_UNIT};
+use budget::{SPAWN_CAPABILITY, SPAWN_STEP_UNIT, TOOL_CALL_STEP_UNIT, TURN_STEP_UNIT, pool_key};
+pub(crate) use budget::{gate_spawn, meter_turn};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpawnClass {

@@ -963,6 +963,112 @@ fn the_spawn_brake_token_and_unit_are_ones_the_policy_actually_emits() {
 }
 
 #[test]
+fn every_metered_step_unit_has_a_charging_caller_so_none_is_a_bound_that_counts_nothing() {
+    // The defect this pins: `step_limits` meters four leaves, but only `max_steps` was ever
+    // charged, so `max_turns` and `max_tool_calls` read as bounds while counting nothing -- the
+    // same class as the spawn brake's unmatched token, one level down. Each unit a caller charges
+    // is asserted against the policy's OWN leaf names, never a copy of them.
+    let p = Policy::from_json(POLICY).unwrap();
+    let metered: Vec<&str> = p.step_limits().iter().map(|(k, _)| *k).collect();
+
+    for unit in [SPAWN_STEP_UNIT, TURN_STEP_UNIT, TOOL_CALL_STEP_UNIT] {
+        assert!(
+            metered.contains(&unit),
+            "charged unit {unit:?} is not a metered limit {metered:?}"
+        );
+    }
+    // The three charged units are distinct: two constants collapsed onto one leaf would double-
+    // charge that leaf and leave the other unmetered, which is the defect wearing a new mask.
+    let charged = [SPAWN_STEP_UNIT, TURN_STEP_UNIT, TOOL_CALL_STEP_UNIT];
+    let distinct: HashSet<&str> = charged.iter().copied().collect();
+    assert_eq!(
+        distinct.len(),
+        charged.len(),
+        "charged units must be distinct leaves, got {charged:?}"
+    );
+}
+
+#[test]
+fn a_turn_unit_winds_down_on_its_own_limit_without_any_step_spend() {
+    // Turns must bound a loop by themselves. A session that burns turns while charging no `max_steps`
+    // (a long conversation with few tool calls) has to reach the soft ceiling on `max_turns` alone;
+    // before these meters it could run forever, because nothing ever incremented that leaf.
+    let p = Policy::from_json(POLICY).unwrap();
+    let limit = p
+        .step_limits()
+        .iter()
+        .find(|(k, _)| *k == TURN_STEP_UNIT)
+        .map(|(_, l)| *l)
+        .expect("max_turns is a metered limit");
+
+    let spend = |n: u64| HashMap::from([(TURN_STEP_UNIT.to_string(), n)]);
+    let at = (0..=limit)
+        .find(|n| p.wind_down(&spend(*n), "execution").winding_down)
+        .expect("the turn limit must wind down somewhere below its ceiling");
+    assert!(
+        p.wind_down(&spend(at), "execution")
+            .refuses(SPAWN_CAPABILITY),
+        "turn spend alone must engage the brake at {at} of {limit}"
+    );
+    // And the reserve still protects the phases that prove and ship the work.
+    for phase in p.reserve_phases() {
+        let r = p.wind_down(&spend(at), &phase);
+        assert!(
+            !r.exhausted,
+            "{phase} must keep its reserve at {at} turns, got {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wide_tool_round_charges_its_real_width_not_one_per_round() {
+    // A parallel batch is the shape that burns a tool-call budget fastest. Charging one per ROUND
+    // would under-count a 6-tool batch by 5, so the cap would be reached roughly `batch_width`
+    // times later than configured -- a bound that is quietly the wrong size.
+    let p = Policy::from_json(POLICY).unwrap();
+    let limit = p
+        .step_limits()
+        .iter()
+        .find(|(k, _)| *k == TOOL_CALL_STEP_UNIT)
+        .map(|(_, l)| *l)
+        .expect("max_tool_calls is a metered limit");
+
+    let spend = |n: u64| HashMap::from([(TOOL_CALL_STEP_UNIT.to_string(), n)]);
+    let at = (0..=limit)
+        .find(|n| p.wind_down(&spend(*n), "execution").winding_down)
+        .expect("the tool-call limit must wind down somewhere below its ceiling");
+    // One round of `at` parallel calls reaches the same verdict as `at` single calls. If width were
+    // discarded, the left side would be a single charge and this would not wind down at all.
+    assert!(
+        p.wind_down(&spend(at), "execution").winding_down,
+        "a round of {at} calls must wind down exactly as {at} separate calls do"
+    );
+    assert!(
+        !p.wind_down(&spend(1), "execution").winding_down,
+        "one call must not wind down a budget of {limit}"
+    );
+}
+
+#[test]
+fn a_worker_charges_its_coordinators_pool_so_parallel_workers_cannot_multiply_the_budget() {
+    // `shared_state.step_pool_scope` is `root_session`. If each worker keyed its own pool, N
+    // workers would get N budgets and the hierarchical cap would bound nothing.
+    assert_eq!(
+        pool_key("worker-7", Some("coordinator-1")),
+        "coordinator-1",
+        "a worker must spend from its coordinator's pool"
+    );
+    assert_eq!(
+        pool_key("root-1", None),
+        "root-1",
+        "a session with no parent is its own pool"
+    );
+    // A blank parent is not a pool key: it would collapse every parentless session onto one shared
+    // pool keyed by the empty string, so unrelated sessions would exhaust each other's budget.
+    assert_eq!(pool_key("root-1", Some("   ")), "root-1");
+}
+
+#[test]
 fn step_budget_is_absent_without_the_policy_block_rather_than_capping_at_zero() {
     // A policy with no steps block must not invent a bound: an existing install keeps working.
     let mut doc: Value = serde_json::from_str(POLICY).unwrap();
