@@ -6,11 +6,13 @@ pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
 mod menubar;
 mod power;
 mod session;
+mod step_budget;
 pub use session::{HibernationMode, SessionConfig};
 pub use {
     display::{DisplayConfig, ResumeOpenElsewhere, ResumeTimeMode},
     menubar::MenubarConfig,
     power::PowerConfig,
+    step_budget::StepBudgetConfig,
 };
 pub mod keybindings;
 mod serde_lenient;
@@ -616,6 +618,9 @@ pub struct AgentsConfig {
     /// Env override: `JCODE_SWARM_STALL_NUDGE`.
     #[serde(default)]
     pub swarm_stall_nudge: bool,
+    /// Step/turn/iteration/tool-call budget for one SESSION TREE. See [`StepBudgetConfig`].
+    #[serde(default)]
+    pub step_budget: StepBudgetConfig,
 }
 
 fn default_swarm_stall_after_secs() -> u64 {
@@ -683,6 +688,7 @@ impl Default for AgentsConfig {
             swarm_max_concurrent_agents: default_swarm_max_concurrent_agents(),
             swarm_stall_after_secs: default_swarm_stall_after_secs(),
             swarm_stall_nudge: false,
+            step_budget: StepBudgetConfig::default(),
         }
     }
 }

@@ -442,6 +442,112 @@ fn swarm_effort_parses_from_toml_and_env_override() {
 }
 
 #[test]
+fn step_budget_parses_from_toml_and_defaults_to_unbounded() {
+    // Every limit defaults OFF: adding the block must not silently cap an existing install.
+    let d = Config::default().agents.step_budget;
+    assert_eq!(d.limits(), Vec::<(&str, u64)>::new());
+    assert!(
+        d.shared_pool,
+        "the pool is shared unless an operator opts out"
+    );
+    assert!((d.soft_fraction - 0.8).abs() < f64::EPSILON);
+
+    let cfg: Config = toml::from_str(
+        "[agents.step_budget]\nmax_steps = 400\nmax_turns = 120\nmax_iterations = 200\n\
+         max_tool_calls = 600\nreserve_steps = 60\nsoft_fraction = 0.5\nshared_pool = false\n",
+    )
+    .expect("step budget parses");
+    let b = cfg.agents.step_budget;
+    assert_eq!(
+        b.limits(),
+        vec![
+            ("max_steps", 400),
+            ("max_turns", 120),
+            ("max_iterations", 200),
+            ("max_tool_calls", 600)
+        ]
+    );
+    assert_eq!(b.reserve_steps, 60);
+    assert!(!b.shared_pool);
+
+    // A zero limit is "off", not "bound at zero".
+    let cfg: Config = toml::from_str("[agents.step_budget]\nmax_steps = 0\nmax_turns = 5\n")
+        .expect("partial step budget parses");
+    assert_eq!(cfg.agents.step_budget.limits(), vec![("max_turns", 5)]);
+}
+
+#[test]
+fn step_budget_reserve_withholds_budget_until_the_verification_phase() {
+    let cfg: Config = toml::from_str(
+        "[agents.step_budget]\nmax_steps = 100\nreserve_steps = 20\nsoft_fraction = 0.8\n",
+    )
+    .expect("step budget parses");
+    let b = cfg.agents.step_budget;
+
+    // A non-reserved phase sees 80 usable steps, so it winds down at 64 and is out at 80 --
+    // leaving the 20 reserved steps for proving and shipping the work already in flight.
+    assert_eq!(b.usable(100, false), 80);
+    assert_eq!(b.usable(100, true), 100);
+    assert!(!b.winding_down(100, 63, false));
+    assert!(b.winding_down(100, 64, false));
+    // The same spend does NOT wind down a reserved phase: it still has the full pool.
+    assert!(!b.winding_down(100, 64, true));
+    assert!(b.winding_down(100, 80, true));
+
+    // No reserve configured: both phases share one ceiling (the pre-existing behaviour).
+    let plain: Config = toml::from_str("[agents.step_budget]\nmax_steps = 10\n").unwrap();
+    assert_eq!(plain.agents.step_budget.usable(10, false), 10);
+}
+
+#[test]
+fn step_budget_env_overrides_each_unit_independently() {
+    let _guard = crate::storage::lock_test_env();
+    let vars = [
+        "JCODE_STEP_BUDGET_MAX_STEPS",
+        "JCODE_STEP_BUDGET_MAX_TURNS",
+        "JCODE_STEP_BUDGET_MAX_ITERATIONS",
+        "JCODE_STEP_BUDGET_MAX_TOOL_CALLS",
+        "JCODE_STEP_BUDGET_RESERVE_STEPS",
+        "JCODE_STEP_BUDGET_SOFT_FRACTION",
+        "JCODE_STEP_BUDGET_SHARED_POOL",
+    ];
+    let prev: Vec<_> = vars.iter().map(|v| std::env::var_os(v)).collect();
+    for v in vars {
+        restore_env_var(v, None);
+    }
+
+    // One unit at a time: bounding tool calls must not invent limits for the others.
+    crate::env::set_var("JCODE_STEP_BUDGET_MAX_TOOL_CALLS", "42");
+    let mut cfg = Config::default();
+    cfg.apply_env_overrides();
+    assert_eq!(
+        cfg.agents.step_budget.limits(),
+        vec![("max_tool_calls", 42)]
+    );
+
+    crate::env::set_var("JCODE_STEP_BUDGET_MAX_STEPS", "7");
+    crate::env::set_var("JCODE_STEP_BUDGET_RESERVE_STEPS", "3");
+    crate::env::set_var("JCODE_STEP_BUDGET_SOFT_FRACTION", "0.5");
+    crate::env::set_var("JCODE_STEP_BUDGET_SHARED_POOL", "false");
+    let mut cfg = Config::default();
+    cfg.apply_env_overrides();
+    assert_eq!(cfg.agents.step_budget.max_steps, 7);
+    assert_eq!(cfg.agents.step_budget.reserve_steps, 3);
+    assert!((cfg.agents.step_budget.soft_fraction - 0.5).abs() < f64::EPSILON);
+    assert!(!cfg.agents.step_budget.shared_pool);
+
+    // An out-of-range fraction is refused rather than disabling the soft ceiling silently.
+    crate::env::set_var("JCODE_STEP_BUDGET_SOFT_FRACTION", "3.5");
+    let mut cfg = Config::default();
+    cfg.apply_env_overrides();
+    assert!((cfg.agents.step_budget.soft_fraction - 0.8).abs() < f64::EPSILON);
+
+    for (v, p) in vars.iter().zip(prev) {
+        restore_env_var(v, p);
+    }
+}
+
+#[test]
 fn wake_mode_defaults_parses_and_env_overrides() {
     let _guard = crate::storage::lock_test_env();
     let prev = std::env::var_os("JCODE_WAKE_MODE");

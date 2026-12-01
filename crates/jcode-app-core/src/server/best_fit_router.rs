@@ -64,6 +64,13 @@ fn has_word(hay: &str, word: &str) -> bool {
     })
 }
 
+/// Phase-aware effort and the hierarchical step budget: the "how much" half of routing.
+#[path = "best_fit_router_budget.rs"]
+mod budget;
+pub(crate) use budget::gate_spawn;
+#[cfg(test)]
+use budget::{SPAWN_CAPABILITY, SPAWN_STEP_UNIT};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpawnClass {
     pub tier: &'static str,
@@ -86,12 +93,94 @@ fn strs(v: &Value, ptr: &str) -> Vec<String> {
     }
 }
 
+/// Where the policy file lives, resolved by DISCOVERY rather than by naming one checkout.
+///
+/// Until 2026-11-30 this returned a single hardcoded `<home>/code/<one repo name>/...` path, so
+/// the policy was reachable from exactly one clone on one machine layout: a control-plane repo
+/// checked out anywhere else (a worktree, a different parent directory, a renamed fork, a CI
+/// runner) silently fell back to the built-in defaults, and `load()` cannot tell "no policy
+/// configured" from "policy present but not where I looked". Resolution order, first hit wins:
+///   1. `JCODE_ROUTING_POLICY` -- explicit path, or `off` to disable routing entirely.
+///   2. The config directory beside the live config file, so a runtime can carry its own policy.
+///   3. Upward from the current directory: any ancestor holding the policy file (covers every
+///      worktree and checkout location without naming one).
+///   4. Each configured control-plane search root, discovered from `JCODE_CONTROL_PLANE_DIRS`
+///      (colon-separated) when set, else every immediate child of the home workspace parents that
+///      contains the file. No repository name appears here: the file's own presence identifies it.
+fn policy_file_name() -> &'static str {
+    "routing-policy.json"
+}
+
+fn first_existing(
+    candidates: impl IntoIterator<Item = std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn policy_from_ancestors() -> Option<std::path::PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    cwd.ancestors()
+        .map(|dir| dir.join(policy_file_name()))
+        .find(|p| p.is_file())
+}
+
+fn policy_from_search_roots() -> Option<std::path::PathBuf> {
+    let name = policy_file_name();
+    if let Ok(dirs) = std::env::var("JCODE_CONTROL_PLANE_DIRS")
+        && !dirs.trim().is_empty()
+    {
+        return first_existing(
+            dirs.split(':')
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| std::path::Path::new(d).join(name)),
+        );
+    }
+    // No roots configured: scan the immediate children of the home workspace parents. The parents
+    // themselves are read from the environment, so no directory name is compiled in.
+    let home = dirs::home_dir()?;
+    let parents = std::env::var("JCODE_WORKSPACE_PARENTS").unwrap_or_default();
+    let parents: Vec<std::path::PathBuf> = if parents.trim().is_empty() {
+        vec![home.clone()]
+    } else {
+        parents
+            .split(':')
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| home.join(d))
+            .collect()
+    };
+    for parent in parents {
+        let direct = parent.join(name);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let Ok(entries) = std::fs::read_dir(&parent) else {
+            continue;
+        };
+        let mut hits: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join(name))
+            .filter(|p| p.is_file())
+            .collect();
+        hits.sort(); // deterministic pick when a machine holds several checkouts
+        if let Some(found) = hits.into_iter().next() {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn policy_path() -> Option<std::path::PathBuf> {
     match std::env::var("JCODE_ROUTING_POLICY") {
-        Ok(p) if p == "off" => None,
-        Ok(p) if !p.is_empty() => Some(p.into()),
-        _ => dirs::home_dir().map(|h| h.join("code/waterlux-claude-config/routing-policy.json")),
+        Ok(p) if p == "off" => return None,
+        Ok(p) if !p.is_empty() => return Some(p.into()),
+        _ => {}
     }
+    if let Ok(dir) = jcode_base::storage::jcode_dir()
+        && let Some(found) = first_existing([dir.join(policy_file_name())])
+    {
+        return Some(found);
+    }
+    policy_from_ancestors().or_else(policy_from_search_roots)
 }
 
 impl Policy {
@@ -606,6 +695,11 @@ pub(crate) struct SharedState {
     /// session id -> metered tokens dispatched
     #[serde(default)]
     pub metered_tokens: HashMap<String, u64>,
+    /// ROOT session id -> unit name -> units spent by that whole session tree.
+    /// Keyed by the root, not the agent, so N parallel workers share one pool
+    /// instead of each getting its own (`shared_state.step_pool_scope`).
+    #[serde(default)]
+    pub steps: HashMap<String, HashMap<String, u64>>,
     /// session id -> (routed model spec, route id) the user picked by hand.
     /// Wins over automatic routing and tier classification until its route's
     /// breaker opens; restored automatically once that cooldown expires.
