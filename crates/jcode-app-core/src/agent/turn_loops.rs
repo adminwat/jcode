@@ -1367,7 +1367,7 @@ impl Agent {
                 ));
             }
         }
-
+        crate::server::turn_failover::best_fit_router::meter_turn(&self.session, turn_tool_calls);
         Ok(final_text)
     }
 }

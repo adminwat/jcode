@@ -39,6 +39,14 @@ impl WindDown {
 pub(crate) const SPAWN_CAPABILITY: &str = "subagent_spawn";
 pub(crate) const SPAWN_STEP_UNIT: &str = "max_steps";
 
+/// The step units a turn and a tool call charge, in the policy's own spelling.
+///
+/// `step_limits` meters four leaves; before these, only `max_steps` was ever charged, so
+/// `max_turns` and `max_tool_calls` were declared bounds that counted nothing. A unit no caller
+/// charges is indistinguishable from a unit with no limit.
+pub(crate) const TURN_STEP_UNIT: &str = "max_turns";
+pub(crate) const TOOL_CALL_STEP_UNIT: &str = "max_tool_calls";
+
 impl Policy {
     // ---- phase-aware effort -------------------------------------------------------------------
     // Tiers pick a MODEL; nothing picked an EFFORT, so effort came from one global config pin
@@ -215,13 +223,111 @@ impl Policy {
 /// comes from [`Policy::classify_phase`], so verification and ship keep spending the reserve. No
 /// policy, or unreadable shared state, means no bound rather than one nobody can account for.
 fn charge_step(policy: &Policy, root_session: &str, unit: &str, phase: &str) -> WindDown {
+    charge_units(policy, root_session, unit, 1, phase)
+}
+
+/// Charge `n` of `unit` in ONE state write, and report the resulting verdict.
+///
+/// A round of tool calls charges its whole width at once: looping `charge_step` would take the
+/// shared-state lock per call and let a concurrent worker interleave, so a 6-tool batch could be
+/// metered against six different pool snapshots. `n == 0` still reads the pool, because a verdict
+/// is wanted even on a round that charged nothing.
+fn charge_units(policy: &Policy, root_session: &str, unit: &str, n: u64, phase: &str) -> WindDown {
     match super::with_state(|st| {
         let pool = st.steps.entry(root_session.to_string()).or_default();
-        *pool.entry(unit.to_string()).or_insert(0) += 1;
+        *pool.entry(unit.to_string()).or_insert(0) += n;
         pool.clone()
     }) {
         Some(used) => policy.wind_down(&used, phase),
         None => WindDown::default(),
+    }
+}
+
+/// The pool key for a session: its coordinator when it has one, else itself.
+///
+/// `shared_state.step_pool_scope` is `root_session`, so a worker must spend from the pool its
+/// coordinator spends from -- charging each worker its own pool would let N workers multiply the
+/// budget by N, which is the defect a per-agent cap leaves open.
+///
+/// shortcut: resolves ONE level, from the session's own `parent_id`, which is exactly the
+/// coordinator for a swarm worker. A grandchild charges its parent rather than the true root, so a
+/// three-deep tree can hold two pools; upgrade to a walk of the parent chain if nested swarms
+/// (a worker that itself coordinates) become real.
+pub(crate) fn pool_key<'a>(session_id: &'a str, parent_id: Option<&'a str>) -> &'a str {
+    parent_id
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or(session_id)
+}
+
+/// Charge one turn of `root_session`'s tree and report whether it is winding down.
+///
+/// Metering a turn NEVER refuses it: the turn is how in-flight work gets finished, verified and
+/// shipped, and the policy's ceiling is a narrowing rather than a kill (`_soft_doc`). The verdict
+/// is returned so the caller can surface the wind-down, and the charge is what later makes
+/// [`gate_spawn`] refuse new breadth. `prompt` decides the phase, so a verification or ship turn
+/// spends the reserve.
+fn charge_turn(root_session: &str, prompt: &str) -> WindDown {
+    let Some(policy) = Policy::load() else {
+        return WindDown::default();
+    };
+    let phase = policy.classify_phase(prompt);
+    charge_step(&policy, root_session, TURN_STEP_UNIT, &phase)
+}
+
+/// Charge `calls` tool calls of `root_session`'s tree and report whether it is winding down.
+///
+/// Like [`charge_turn`] this records rather than refuses: cutting a tool call off mid-turn is what
+/// strands uncommitted edits. Charging the real width (not one per round) is the point -- a
+/// parallel batch is exactly the shape that burns a tool-call budget fastest.
+fn charge_tool_calls(root_session: &str, prompt: &str, calls: u64) -> WindDown {
+    let Some(policy) = Policy::load() else {
+        return WindDown::default();
+    };
+    let phase = policy.classify_phase(prompt);
+    charge_units(&policy, root_session, TOOL_CALL_STEP_UNIT, calls, &phase)
+}
+
+/// Meter one session's turn and tool-call spend against its tree's pool.
+///
+/// The one entry point the agent loop calls, so a call site never resolves the pool key, names a
+/// step unit, or digs the prompt out itself: all three are this module's vocabulary, and the spawn
+/// brake's original defect was a caller spelling a policy token that the policy never emits.
+///
+/// Metering NEVER refuses the turn -- the turn is how in-flight work gets finished, verified and
+/// shipped, and the policy's ceiling is a narrowing rather than a kill (`_soft_doc`). The charge is
+/// what later makes [`gate_spawn`] refuse new breadth. The latest user message decides the phase,
+/// so a verification or ship turn spends the reserve.
+pub(crate) fn meter_turn(session: &jcode_base::session::Session, tool_calls: usize) {
+    // No user message yet means no markers to classify, so the policy's own `default_phase`
+    // decides. An empty prompt is the honest input here, not a swallowed failure.
+    let prompt = session
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == jcode_message_types::Role::User)
+        .map_or(String::new(), |m| {
+            m.content
+                .iter()
+                .filter_map(|b| match b {
+                    jcode_message_types::ContentBlock::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+    let root = pool_key(&session.id, session.parent_id.as_deref());
+    let verdict = charge_turn(root, &prompt);
+    let verdict = if tool_calls == 0 {
+        verdict
+    } else {
+        charge_tool_calls(root, &prompt, tool_calls as u64)
+    };
+    if verdict.winding_down {
+        crate::logging::info(&format!(
+            "step budget: session tree {root} is winding down (refusing {}); \
+             the reserve stays spendable for verification and ship",
+            verdict.refuse.join(", ")
+        ));
     }
 }
 
