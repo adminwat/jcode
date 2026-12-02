@@ -118,6 +118,7 @@ fn builds_compaction_prompt_with_summary_and_truncated_tool_result() {
     assert!(prompt.contains("prior work"));
     assert!(prompt.contains("**User:**"));
     assert!(prompt.contains(SUMMARY_PROMPT));
+    assert!(SUMMARY_PROMPT.contains("Active mandate"));
 }
 
 #[test]
