@@ -130,6 +130,7 @@ Write in natural language with these sections:
 - **What we did:** Key actions taken, files changed, problems solved
 - **Current state:** What works, what's broken, what's next
 - **User preferences:** Specific requirements or decisions they made
+- **Active mandate:** The user's LATEST explicit directive and its mode (read-only audit or implementation). An implementation directive supersedes any earlier read-only/audit instruction for the rest of the session; list superseded instructions as history only, never as active.
 
 Be concise but preserve important details. You can search the full conversation later if you need exact error messages or code snippets."#;
 
