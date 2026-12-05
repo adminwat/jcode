@@ -936,10 +936,79 @@ impl CompactionManager {
         }
     }
 
+    /// Config-driven anti-thrash gate (cooldown + minimum reclaim). An invalid
+    /// policy fails closed: auto-compaction stays blocked and the error is logged.
+    fn thrash_gate_blocks_with(&self, all_messages: &[Message]) -> bool {
+        let (cooldown_turns, min_reclaim_tokens) = match self.compaction_config.thrash_policy() {
+            Ok(Some(policy)) => policy,
+            Ok(None) => return false,
+            Err(err) => {
+                crate::logging::error(&err);
+                return true;
+            }
+        };
+        let last = self.last_compaction.as_ref().and_then(|event| {
+            Some(jcode_compaction_core::LastCompaction {
+                turns_since: self.turns_since_last_compact,
+                pre_tokens: event.pre_tokens?,
+                post_tokens: event.post_tokens?,
+            })
+        });
+        jcode_compaction_core::thrash_gate_blocks(
+            jcode_compaction_core::ThrashPolicy {
+                cooldown_turns,
+                min_reclaim_tokens,
+            },
+            last,
+            self.effective_token_count_with(all_messages) as u64,
+        )
+    }
+
+    /// Apply `[compaction] max_summary_ratio`: keep the head in memory and
+    /// offload the overflow to a checkpoint file under the jcode data dir.
+    fn cap_summary_text(&self, text: String) -> String {
+        let ratio = match self.compaction_config.summary_ratio() {
+            Ok(Some(ratio)) => ratio,
+            Ok(None) => return text,
+            Err(err) => {
+                crate::logging::error(&err);
+                return text;
+            }
+        };
+        let ceiling = jcode_compaction_core::summary_char_ceiling(ratio, self.token_budget);
+        let (head, Some(overflow)) =
+            jcode_compaction_core::split_summary_at_ceiling(&text, ceiling)
+        else {
+            return text;
+        };
+        let path = jcode_storage::jcode_dir().map(|dir| {
+            dir.join("compaction-overflow").join(format!(
+                "{}-{}.md",
+                std::process::id(),
+                chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f")
+            ))
+        });
+        match path.and_then(|path| {
+            std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+            std::fs::write(&path, overflow)?;
+            Ok(path)
+        }) {
+            Ok(path) => format!("{head}\n\n[Summary detail offloaded to {}]", path.display()),
+            // Keep the full text rather than lose detail when the offload fails.
+            Err(err) => {
+                crate::logging::error(&format!("[compaction] summary offload failed: {err}"));
+                text
+            }
+        }
+    }
+
     /// Check if we should start compaction
     pub fn should_compact_with(&self, all_messages: &[Message]) -> bool {
         use crate::config::CompactionMode;
         if self.suppress_compaction_until_new_message {
+            return false;
+        }
+        if self.thrash_gate_blocks_with(all_messages) {
             return false;
         }
         let active = self.active_messages(all_messages);
@@ -1314,7 +1383,7 @@ impl CompactionManager {
                     .map(message_char_count)
                     .sum();
                 let summary = Summary {
-                    text: result.summary_text,
+                    text: self.cap_summary_text(result.summary_text),
                     openai_encrypted_content: result.openai_encrypted_content,
                     covers_up_to_turn: result.covers_up_to_turn,
                     original_turn_count: self.pending_cutoff,

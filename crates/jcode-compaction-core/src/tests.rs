@@ -621,3 +621,63 @@ fn prune_stale_tool_results_is_a_noop_without_stale_output() {
         0
     );
 }
+
+// Fixture policy: tests own their numbers; production code carries none.
+fn fixture_policy() -> ThrashPolicy {
+    let cooldown_turns = 3;
+    ThrashPolicy {
+        cooldown_turns,
+        min_reclaim_tokens: 1_000,
+    }
+}
+
+#[test]
+fn thrash_gate_blocks_back_to_back_tool_calls_after_compaction() {
+    let policy = fixture_policy();
+    let last = |turns_since| LastCompaction {
+        turns_since,
+        pre_tokens: 10_000,
+        post_tokens: 9_900,
+    };
+    // Every consecutive single tool call inside the cooldown is blocked.
+    for turn in 0..policy.cooldown_turns {
+        assert!(
+            thrash_gate_blocks(policy, Some(last(turn)), 9_950),
+            "turn {turn}"
+        );
+    }
+    // Past cooldown, a negligible reclaim still blocks until context regrows.
+    assert!(thrash_gate_blocks(
+        policy,
+        Some(last(policy.cooldown_turns)),
+        9_950
+    ));
+    assert!(!thrash_gate_blocks(
+        policy,
+        Some(last(policy.cooldown_turns)),
+        9_900 + policy.min_reclaim_tokens
+    ));
+}
+
+#[test]
+fn thrash_gate_allows_after_useful_reclaim_and_first_compaction() {
+    let policy = fixture_policy();
+    assert!(!thrash_gate_blocks(policy, None, 0));
+    let useful = LastCompaction {
+        turns_since: policy.cooldown_turns,
+        pre_tokens: 10_000,
+        post_tokens: 2_000,
+    };
+    assert!(!thrash_gate_blocks(policy, Some(useful), 2_000));
+}
+
+#[test]
+fn summary_ceiling_splits_overflow_on_char_boundary() {
+    let ceiling = summary_char_ceiling(0.5, 2);
+    assert_eq!(ceiling, CHARS_PER_TOKEN);
+    let text = "é".repeat(ceiling);
+    let (head, rest) = split_summary_at_ceiling(&text, ceiling);
+    assert!(head.len() <= ceiling);
+    assert_eq!(format!("{head}{}", rest.unwrap()), text);
+    assert_eq!(split_summary_at_ceiling("ab", ceiling), ("ab", None));
+}

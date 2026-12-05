@@ -1617,3 +1617,44 @@ fn test_request_view_prefix_is_immutable_while_context_grows() {
         }
     }
 }
+
+#[test]
+fn reactive_thrash_gate_blocks_back_to_back_tool_calls_after_negligible_compaction() {
+    // Fixture-only numbers: the policy comes from config, never from code.
+    let (mut manager, messages) = reactive_manager_at(0.30);
+    manager.compaction_config.compaction_cooldown_turns = Some(3);
+    manager.compaction_config.min_reclaim_tokens = Some(200);
+    manager.last_compaction = Some(CompactionEvent {
+        trigger: "reactive".into(),
+        pre_tokens: Some(950),
+        post_tokens: Some(900),
+        tokens_saved: Some(50),
+        duration_ms: None,
+        messages_dropped: None,
+        messages_compacted: None,
+        summary_chars: None,
+        active_messages: None,
+    });
+    manager.update_observed_input_tokens(950);
+    for call in 0..6 {
+        assert!(
+            !manager.should_compact_with(&messages),
+            "tool call {call} re-triggered compaction"
+        );
+        manager.push_token_snapshot(950);
+        manager.update_observed_input_tokens(950);
+    }
+    manager.update_observed_input_tokens(1_100);
+    assert!(
+        manager.should_compact_with(&messages),
+        "regrowth past min_reclaim must re-enable"
+    );
+}
+
+#[test]
+fn partial_thrash_policy_fails_closed() {
+    let (mut manager, messages) = reactive_manager_at(0.30);
+    manager.compaction_config.compaction_cooldown_turns = Some(3);
+    manager.update_observed_input_tokens(900);
+    assert!(!manager.should_compact_with(&messages));
+}

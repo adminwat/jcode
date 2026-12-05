@@ -1034,3 +1034,52 @@ mod tests;
 #[cfg(test)]
 #[path = "image_rejection_tests.rs"]
 mod image_rejection_tests;
+
+/// Anti-thrash policy for automatic compaction. Every value comes from the
+/// runtime `[compaction]` config; this crate holds no defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThrashPolicy {
+    /// Turns that must elapse after a compaction before another auto-compaction.
+    pub cooldown_turns: usize,
+    /// A compaction that reclaimed fewer tokens than this is "negligible": the
+    /// next one waits until context has grown by at least this much again.
+    pub min_reclaim_tokens: u64,
+}
+
+/// Outcome of the last applied compaction, as seen by the thrash gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastCompaction {
+    pub turns_since: usize,
+    pub pre_tokens: u64,
+    pub post_tokens: u64,
+}
+
+/// True when automatic compaction must NOT fire now.
+pub fn thrash_gate_blocks(
+    policy: ThrashPolicy,
+    last: Option<LastCompaction>,
+    current_tokens: u64,
+) -> bool {
+    let Some(last) = last else { return false };
+    if last.turns_since < policy.cooldown_turns {
+        return true;
+    }
+    let reclaimed = last.pre_tokens.saturating_sub(last.post_tokens);
+    reclaimed < policy.min_reclaim_tokens
+        && current_tokens < last.post_tokens.saturating_add(policy.min_reclaim_tokens)
+}
+
+/// Summary char ceiling derived from the configured ratio of the token budget.
+pub fn summary_char_ceiling(max_summary_ratio: f32, token_budget: usize) -> usize {
+    ((token_budget as f64) * f64::from(max_summary_ratio)) as usize * CHARS_PER_TOKEN
+}
+
+/// Split `text` at a char boundary so the kept head fits `max_chars`; the
+/// overflow is returned for offload to the on-disk checkpoint.
+pub fn split_summary_at_ceiling(text: &str, max_chars: usize) -> (&str, Option<&str>) {
+    if text.len() <= max_chars {
+        return (text, None);
+    }
+    let head = truncate_str_boundary(text, max_chars);
+    (head, Some(&text[head.len()..]))
+}

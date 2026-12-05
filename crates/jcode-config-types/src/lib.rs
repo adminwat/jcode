@@ -354,6 +354,41 @@ pub struct CompactionConfig {
     /// billed to a metered API key rather than a throttled subscription
     /// bucket. Empty = use the session model.
     pub compaction_model: String,
+
+    /// Auto-compaction cooldown in turns, applied in every mode. Unset keeps
+    /// the thrash gate off (no built-in literal).
+    pub compaction_cooldown_turns: Option<usize>,
+
+    /// Minimum tokens a compaction must reclaim to count as relief; below it
+    /// the next auto-compaction waits for this much regrowth. Required with
+    /// `compaction_cooldown_turns`.
+    pub min_reclaim_tokens: Option<u64>,
+
+    /// Summary ceiling as a fraction of the token budget; overflow is
+    /// offloaded to the session checkpoint file. Unset = no ceiling.
+    pub max_summary_ratio: Option<f32>,
+}
+
+impl CompactionConfig {
+    /// Thrash policy, or an error when the keys are only partly set or out of
+    /// range (fail closed rather than invent a value).
+    pub fn thrash_policy(&self) -> Result<Option<(usize, u64)>, String> {
+        match (self.compaction_cooldown_turns, self.min_reclaim_tokens) {
+            (None, None) => Ok(None),
+            (Some(turns), Some(tokens)) => Ok(Some((turns, tokens))),
+            _ => Err("[compaction] compaction_cooldown_turns and min_reclaim_tokens must be set together".into()),
+        }
+    }
+
+    /// Validated summary ratio in (0, 1].
+    pub fn summary_ratio(&self) -> Result<Option<f32>, String> {
+        match self.max_summary_ratio {
+            Some(r) if !(r > 0.0 && r <= 1.0) => Err(format!(
+                "[compaction] max_summary_ratio {r} must be in (0, 1]"
+            )),
+            other => Ok(other),
+        }
+    }
 }
 
 impl Default for CompactionConfig {
@@ -375,6 +410,9 @@ impl Default for CompactionConfig {
             goal_window_turns: 5,
             max_context_tokens: 0,
             compaction_model: String::new(),
+            compaction_cooldown_turns: None,
+            min_reclaim_tokens: None,
+            max_summary_ratio: None,
         }
     }
 }
