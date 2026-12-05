@@ -626,3 +626,21 @@ async fn hook_process_replaces_daemon_terminal_env_with_client_snapshot() {
         "client-pane-b|herdr-pane-b|client-pane-b|herdr-pane-b"
     );
 }
+
+#[test]
+fn retention_payload_omits_whole_fields_instead_of_invalid_json() {
+    let event = HookEvent::new("turn_end")
+        .session_id("full-session-identifier")
+        .cwd("/tmp")
+        .field("TURN_ID", "full-session-identifier:full-turn-identifier")
+        .field("TURN_RECORDS_JSON", "{\"records\":[]}")
+        .field("LAST_ASSISTANT_TEXT", "é".repeat(PAYLOAD_ENV_LIMIT));
+    let raw = payload_json(&event);
+    assert!(raw.len() <= PAYLOAD_ENV_LIMIT);
+    let payload: serde_json::Value = serde_json::from_str(&raw).expect("valid bounded JSON");
+    assert_eq!(payload["turn_id"], "full-session-identifier:full-turn-identifier");
+    assert_eq!(payload["cwd"], "/tmp");
+    assert_eq!(payload["turn_records_json"], "{\"records\":[]}");
+    assert!(payload.get("last_assistant_text").is_none());
+    assert_eq!(payload["omitted_fields"], serde_json::json!(["last_assistant_text"]));
+}
