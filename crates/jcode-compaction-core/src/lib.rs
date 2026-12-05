@@ -1083,3 +1083,59 @@ pub fn split_summary_at_ceiling(text: &str, max_chars: usize) -> (&str, Option<&
     let head = truncate_str_boundary(text, max_chars);
     (head, Some(&text[head.len()..]))
 }
+
+/// Tool names that mutate files; a compaction window with none of them made no progress.
+pub const FILE_MUTATING_TOOLS: &[&str] = &["edit", "write", "multiedit", "apply_patch", "patch"];
+
+/// File-mutating tool calls in a message's content blocks.
+pub fn count_file_mutations(content: &[ContentBlock]) -> usize {
+    content
+        .iter()
+        .filter(|block| matches!(block, ContentBlock::ToolUse { name, .. }
+            if FILE_MUTATING_TOOLS.contains(&name.to_ascii_lowercase().as_str())))
+        .count()
+}
+
+/// True when consecutive zero-progress compactions reached the configured
+/// limit: compacting again cannot help, the session must hand off instead.
+pub fn zero_progress_trips(max_zero_progress_compactions: usize, consecutive: usize) -> bool {
+    max_zero_progress_compactions > 0 && consecutive >= max_zero_progress_compactions
+}
+
+/// Machine-verified working state carried verbatim through compaction so the
+/// next turn never rediscovers the worktree or re-reads reference docs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkingState {
+    pub active_worktree_path: String,
+    pub active_branch: String,
+    pub modified_files_stat: String,
+    pub verified_facts: Vec<String>,
+    pub next_exact_edit_target: Option<String>,
+}
+
+pub const WORKING_STATE_HEADER: &str = "## WorkingState (machine-verified at compaction)";
+
+impl WorkingState {
+    pub fn render(&self) -> String {
+        let mut out = format!(
+            "{WORKING_STATE_HEADER}\n- active_worktree_path: {}\n- active_branch: {}\n- modified_files_stat:\n{}\n",
+            self.active_worktree_path,
+            self.active_branch,
+            if self.modified_files_stat.is_empty() { "  (clean)".to_string() } else { self.modified_files_stat.clone() },
+        );
+        for fact in &self.verified_facts {
+            out.push_str(&format!("- verified_fact: {fact}\n"));
+        }
+        if let Some(target) = &self.next_exact_edit_target {
+            out.push_str(&format!("- next_exact_edit_target: {target}\n"));
+        }
+        out
+    }
+
+    /// Replace any previous WorkingState block in `summary` with this one, so
+    /// repeated compactions keep exactly one, current block.
+    pub fn attach(&self, summary: &str) -> String {
+        let base = summary.split(WORKING_STATE_HEADER).next().unwrap_or("").trim_end();
+        format!("{base}\n\n{}", self.render())
+    }
+}

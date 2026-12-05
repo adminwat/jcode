@@ -27,6 +27,7 @@ use std::time::Instant;
 use tokio::task::JoinHandle;
 
 pub use jcode_compaction_core::{
+    FILE_MUTATING_TOOLS, WorkingState,
     ANTHROPIC_OAUTH_AUTO_COMPACT_BUDGET, CHARS_PER_TOKEN, COMPACTION_STALE_TOOL_RESULT_MAX_CHARS,
     COMPACTION_THRESHOLD, COMPACTION_VERBATIM_TURNS, CRITICAL_THRESHOLD, CompactionAction,
     CompactionEvent, CompactionStats, DEFAULT_TOKEN_BUDGET, EMBED_MAX_CHARS_PER_MSG,
@@ -179,6 +180,15 @@ pub struct CompactionManager {
     /// per-minute input tokens), applied on top of every other cap.
     route_budget_ceiling: Option<usize>,
 
+    /// File edits/writes seen since the last applied compaction.
+    file_mutations_since_last_compaction: usize,
+
+    /// Consecutive applied compactions with zero file mutations between them.
+    consecutive_zero_progress_compactions: usize,
+
+    /// Working state attached verbatim to every summary (set by the agent).
+    working_state: Option<jcode_compaction_core::WorkingState>,
+
     /// Optional provider used for summarization requests instead of the
     /// session provider (e.g. a metered API-key model, so compaction does not
     /// draw from the throttled subscription bucket).
@@ -244,6 +254,9 @@ impl CompactionManager {
             context_cap_override: None,
             route_budget_ceiling: None,
             compaction_provider: None,
+            file_mutations_since_last_compaction: 0,
+            consecutive_zero_progress_compactions: 0,
+            working_state: None,
             observed_input_tokens: None,
             last_compaction: None,
             mode,
@@ -363,6 +376,56 @@ impl CompactionManager {
         self.total_turns += 1;
         self.suppress_compaction_until_new_message = false;
         self.active_chars.append_exact(content_char_count(content));
+        self.file_mutations_since_last_compaction +=
+            jcode_compaction_core::count_file_mutations(content);
+    }
+
+    /// Working state to carry verbatim through the next compaction.
+    pub fn set_working_state(&mut self, state: jcode_compaction_core::WorkingState) {
+        self.working_state = Some(state);
+    }
+
+    /// Configured zero-progress limit, validated (fails closed: None = off is
+    /// only allowed when unset; zero is rejected by config validation).
+    fn zero_progress_limit(&self) -> Option<usize> {
+        self.compaction_config.max_zero_progress_compactions
+    }
+
+    /// True when the session must checkpoint and hand off to a fresh session
+    /// instead of compacting again: `max_zero_progress_compactions` applied
+    /// compactions in a row with no file edits/writes between them.
+    pub fn zero_progress_handoff_required(&self) -> bool {
+        self.zero_progress_limit().is_some_and(|limit| {
+            jcode_compaction_core::zero_progress_trips(
+                limit,
+                self.consecutive_zero_progress_compactions,
+            )
+        })
+    }
+
+    /// Book-keeping after any applied compaction.
+    fn record_compaction_progress(&mut self) {
+        if self.file_mutations_since_last_compaction == 0 {
+            self.consecutive_zero_progress_compactions += 1;
+        } else {
+            self.consecutive_zero_progress_compactions = 0;
+        }
+        self.file_mutations_since_last_compaction = 0;
+        if self.zero_progress_handoff_required() {
+            crate::logging::warn(&format!(
+                "[compaction] zero_progress_handoff consecutive={} limit={:?}",
+                self.consecutive_zero_progress_compactions,
+                self.zero_progress_limit()
+            ));
+        }
+    }
+
+    /// Summary text with the current WorkingState block attached.
+    fn with_working_state(&self, text: String) -> String {
+        match &self.working_state {
+            Some(state) => state.attach(&text),
+            None => text,
+        }
     }
 
     /// Backward-compatible alias for `notify_message_added`.
@@ -1011,14 +1074,18 @@ impl CompactionManager {
         if self.thrash_gate_blocks_with(all_messages) {
             return false;
         }
+        // Compacting again cannot help a session that is not progressing; the
+        // agent hands off to a fresh session instead.
+        if self.zero_progress_handoff_required() {
+            return false;
+        }
         let active = self.active_messages(all_messages);
         match self.mode {
             CompactionMode::Reactive => {
+                // Ratio of the model's runtime window only: an absolute token
+                // floor fired at 40% of a 1M window and at ~4% when misset.
                 self.pending_task.is_none()
-                    && (self.context_usage_with(all_messages) >= self.reactive_threshold()
-                        || (self.compaction_config.reactive_threshold_tokens > 0
-                            && self.effective_token_count_with(all_messages)
-                                >= self.compaction_config.reactive_threshold_tokens))
+                    && self.context_usage_with(all_messages) >= self.reactive_threshold()
                     && active.len() > RECENT_TURNS_TO_KEEP
             }
             CompactionMode::Proactive => {
@@ -1383,7 +1450,7 @@ impl CompactionManager {
                     .map(message_char_count)
                     .sum();
                 let summary = Summary {
-                    text: self.cap_summary_text(result.summary_text),
+                    text: self.with_working_state(self.cap_summary_text(result.summary_text)),
                     openai_encrypted_content: result.openai_encrypted_content,
                     covers_up_to_turn: result.covers_up_to_turn,
                     original_turn_count: self.pending_cutoff,
@@ -1448,6 +1515,7 @@ impl CompactionManager {
                 // Reset cooldown counter so proactive/semantic modes don't
                 // fire again immediately after a successful compaction.
                 self.turns_since_last_compact = 0;
+                self.record_compaction_progress();
 
                 self.pending_cutoff = 0;
                 self.pending_trigger = None;
@@ -1715,7 +1783,7 @@ impl CompactionManager {
         );
 
         let summary = Summary {
-            text: summary_text,
+            text: self.with_working_state(summary_text),
             openai_encrypted_content: None,
             covers_up_to_turn: cutoff,
             original_turn_count: cutoff,
@@ -1754,6 +1822,7 @@ impl CompactionManager {
         });
 
         self.turns_since_last_compact = 0;
+        self.record_compaction_progress();
         self.emergency_baseline_tokens = Some(post_tokens as usize);
         Ok(dropped_count)
     }
