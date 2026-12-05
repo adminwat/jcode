@@ -28,6 +28,9 @@
 use serde_json::Value;
 use std::path::PathBuf;
 
+mod turn_records;
+pub use turn_records::turn_records;
+
 tokio::task_local! {
     /// Terminal identity for the client whose request is currently executing.
     /// Task-local storage keeps concurrent clients isolated without mutating
@@ -405,8 +408,33 @@ fn payload_json(event: &HookEvent) -> String {
             serde_json::Value::String(value.clone()),
         );
     }
-    let payload = serde_json::Value::Object(map).to_string();
-    truncate_bytes(&payload, PAYLOAD_ENV_LIMIT).to_string()
+    let mut omitted = Vec::new();
+    loop {
+        let payload = serde_json::Value::Object(map.clone()).to_string();
+        if payload.len() <= PAYLOAD_ENV_LIMIT {
+            return payload;
+        }
+        // Drop whole fields, never JSON bytes: byte truncation produced invalid
+        // JSON, which the retention sink rejected as "missing identity".
+        let key = map
+            .iter()
+            .filter(|(key, _)| key.as_str() != "omitted_fields")
+            .max_by_key(|(key, value)| {
+                let priority = match key.as_str() {
+                    "event" | "session_id" | "turn_id" | "cwd" => 0,
+                    "turn_records_json" | "status" | "error" => 1,
+                    _ => 2,
+                };
+                (priority, value.to_string().len())
+            })
+            .map(|(key, _)| key.clone());
+        let Some(key) = key else {
+            return "{}".to_string();
+        };
+        map.remove(&key);
+        omitted.push(key);
+        map.insert("omitted_fields".to_string(), serde_json::json!(omitted));
+    }
 }
 
 fn apply_event_env(cmd: &mut std::process::Command, event: &HookEvent) {

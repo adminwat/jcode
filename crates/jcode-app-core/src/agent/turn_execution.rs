@@ -424,7 +424,14 @@ impl Agent {
             .session_id(self.session.id.clone())
             .field("STATUS", status)
             .field("DURATION_MS", started_at.elapsed().as_millis().to_string())
-            .field("MODEL", self.provider_model());
+            .field("MODEL", self.provider_model())
+            .field(
+                "TURN_RECORDS_JSON",
+                crate::hooks::turn_records(&self.session).to_string(),
+            );
+        if let Some(turn_id) = &self.session.model_usage_turn_id {
+            event = event.field("TURN_ID", turn_id);
+        }
         if let Some(cwd) = self.working_dir() {
             event = event.cwd(cwd);
         }
