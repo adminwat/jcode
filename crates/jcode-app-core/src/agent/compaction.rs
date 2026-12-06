@@ -479,8 +479,11 @@ impl Agent {
                 .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
         };
         let root = git(&["rev-parse", "--show-toplevel"])?;
-        let last_target = all_messages.iter().rev().flat_map(|m| m.content.iter().rev()).find_map(
-            |block| match block {
+        let last_target = all_messages
+            .iter()
+            .rev()
+            .flat_map(|m| m.content.iter().rev())
+            .find_map(|block| match block {
                 ContentBlock::ToolUse { name, input, .. }
                     if crate::compaction::FILE_MUTATING_TOOLS
                         .contains(&name.to_ascii_lowercase().as_str()) =>
@@ -492,8 +495,7 @@ impl Agent {
                         .map(str::to_string)
                 }
                 _ => None,
-            },
-        );
+            });
         let head = git(&["rev-parse", "HEAD"]).unwrap_or_default();
         Some(crate::compaction::WorkingState {
             active_branch: git(&["branch", "--show-current"]).unwrap_or_default(),

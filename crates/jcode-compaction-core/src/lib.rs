@@ -1091,8 +1091,10 @@ pub const FILE_MUTATING_TOOLS: &[&str] = &["edit", "write", "multiedit", "apply_
 pub fn count_file_mutations(content: &[ContentBlock]) -> usize {
     content
         .iter()
-        .filter(|block| matches!(block, ContentBlock::ToolUse { name, .. }
-            if FILE_MUTATING_TOOLS.contains(&name.to_ascii_lowercase().as_str())))
+        .filter(|block| {
+            matches!(block, ContentBlock::ToolUse { name, .. }
+            if FILE_MUTATING_TOOLS.contains(&name.to_ascii_lowercase().as_str()))
+        })
         .count()
 }
 
@@ -1121,7 +1123,11 @@ impl WorkingState {
             "{WORKING_STATE_HEADER}\n- active_worktree_path: {}\n- active_branch: {}\n- modified_files_stat:\n{}\n",
             self.active_worktree_path,
             self.active_branch,
-            if self.modified_files_stat.is_empty() { "  (clean)".to_string() } else { self.modified_files_stat.clone() },
+            if self.modified_files_stat.is_empty() {
+                "  (clean)".to_string()
+            } else {
+                self.modified_files_stat.clone()
+            },
         );
         for fact in &self.verified_facts {
             out.push_str(&format!("- verified_fact: {fact}\n"));
@@ -1135,7 +1141,11 @@ impl WorkingState {
     /// Replace any previous WorkingState block in `summary` with this one, so
     /// repeated compactions keep exactly one, current block.
     pub fn attach(&self, summary: &str) -> String {
-        let base = summary.split(WORKING_STATE_HEADER).next().unwrap_or("").trim_end();
+        let base = summary
+            .split(WORKING_STATE_HEADER)
+            .next()
+            .unwrap_or("")
+            .trim_end();
         format!("{base}\n\n{}", self.render())
     }
 }

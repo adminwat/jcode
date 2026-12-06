@@ -697,8 +697,14 @@ fn counts_only_file_mutating_tool_calls() {
         input: serde_json::json!({}),
         thought_signature: None,
     };
-    assert_eq!(count_file_mutations(&[tool("read"), tool("bash"), tool("agentgrep")]), 0);
-    assert_eq!(count_file_mutations(&[tool("edit"), tool("Write"), tool("apply_patch")]), 3);
+    assert_eq!(
+        count_file_mutations(&[tool("read"), tool("bash"), tool("agentgrep")]),
+        0
+    );
+    assert_eq!(
+        count_file_mutations(&[tool("edit"), tool("Write"), tool("apply_patch")]),
+        3
+    );
 }
 
 #[test]

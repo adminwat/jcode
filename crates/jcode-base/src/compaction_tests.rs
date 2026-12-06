@@ -210,7 +210,10 @@ fn reactive_threshold_is_ratio_of_model_window_only() {
         manager.notify_message_added();
     }
     manager.update_observed_input_tokens(35_000);
-    assert!(!manager.should_compact_with(&messages), "3.5% must not compact");
+    assert!(
+        !manager.should_compact_with(&messages),
+        "3.5% must not compact"
+    );
     manager.update_observed_input_tokens(799_999);
     assert!(!manager.should_compact_with(&messages), "just below ratio");
     manager.update_observed_input_tokens(800_000);
@@ -1677,7 +1680,10 @@ fn zero_progress_compactions_trip_handoff() {
     assert!(!manager.zero_progress_handoff_required(), "1 < limit");
     manager.compacted_count = 0;
     manager.hard_compact_with(&messages).unwrap();
-    assert!(manager.zero_progress_handoff_required(), "2 zero-progress compactions trip");
+    assert!(
+        manager.zero_progress_handoff_required(),
+        "2 zero-progress compactions trip"
+    );
     manager.update_observed_input_tokens(990);
     assert!(
         !manager.should_compact_with(&messages),
@@ -1725,9 +1731,13 @@ fn working_state_survives_compaction_intact() {
     manager.compacted_count = 0;
     manager.hard_compact_with(&messages).unwrap();
     let text = &manager.active_summary.as_ref().unwrap().text;
-    assert!(text.contains(&state.render()), "block carried verbatim: {text}");
+    assert!(
+        text.contains(&state.render()),
+        "block carried verbatim: {text}"
+    );
     assert_eq!(
-        text.matches(jcode_compaction_core::WORKING_STATE_HEADER).count(),
+        text.matches(jcode_compaction_core::WORKING_STATE_HEADER)
+            .count(),
         1,
         "exactly one current block after repeated compactions"
     );
