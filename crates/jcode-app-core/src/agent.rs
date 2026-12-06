@@ -24,6 +24,7 @@ mod tools;
 mod turn_execution;
 mod turn_loops;
 mod turn_ownership;
+mod working_state;
 pub(crate) use turn_ownership::{
     RuntimeMutationLease, TurnLease, TurnObserver, TurnPublicationPin,
 };
@@ -955,8 +956,15 @@ impl Agent {
                     let discarded_oversized_native =
                         manager.discard_oversized_openai_native_compaction();
                     let messages = {
+                        let cwd = self.working_dir().map(str::to_string);
                         let all_messages = self.session.provider_messages();
                         if self.provider.uses_jcode_compaction() {
+                            if manager.should_compact_with(all_messages)
+                                && let Some(state) =
+                                    Self::working_state_snapshot(cwd.as_deref(), all_messages)
+                            {
+                                manager.set_working_state(state);
+                            }
                             let action =
                                 manager.ensure_context_fits(all_messages, self.provider.clone());
                             match action {

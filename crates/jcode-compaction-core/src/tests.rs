@@ -681,3 +681,42 @@ fn summary_ceiling_splits_overflow_on_char_boundary() {
     assert_eq!(format!("{head}{}", rest.unwrap()), text);
     assert_eq!(split_summary_at_ceiling("ab", ceiling), ("ab", None));
 }
+
+#[test]
+fn zero_progress_trips_only_at_configured_limit() {
+    assert!(!zero_progress_trips(3, 2));
+    assert!(zero_progress_trips(3, 3));
+    assert!(!zero_progress_trips(0, 99), "0 = disabled, never trips");
+}
+
+#[test]
+fn counts_only_file_mutating_tool_calls() {
+    let tool = |name: &str| ContentBlock::ToolUse {
+        id: name.into(),
+        name: name.into(),
+        input: serde_json::json!({}),
+        thought_signature: None,
+    };
+    assert_eq!(
+        count_file_mutations(&[tool("read"), tool("bash"), tool("agentgrep")]),
+        0
+    );
+    assert_eq!(
+        count_file_mutations(&[tool("edit"), tool("Write"), tool("apply_patch")]),
+        3
+    );
+}
+
+#[test]
+fn working_state_attach_replaces_previous_block() {
+    let s = WorkingState {
+        active_worktree_path: "/wt".into(),
+        active_branch: "b".into(),
+        ..Default::default()
+    };
+    let once = s.attach("summary body");
+    let twice = s.attach(&once);
+    assert_eq!(once, twice);
+    assert!(twice.starts_with("summary body"));
+    assert_eq!(twice.matches(WORKING_STATE_HEADER).count(), 1);
+}

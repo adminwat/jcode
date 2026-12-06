@@ -195,30 +195,30 @@ fn test_context_usage_prefers_observed_tokens() {
 }
 
 #[test]
-fn reactive_threshold_accepts_tokens_or_percentage() {
+fn reactive_threshold_is_ratio_of_model_window_only() {
     let _lock = crate::storage::lock_test_env();
     let mut manager = CompactionManager::new().with_budget(1_000_000);
     manager.set_mode(crate::config::CompactionMode::Reactive);
     manager.compaction_config.reactive_threshold = 0.80;
-    manager.compaction_config.reactive_threshold_tokens = 200_000;
+    // An absolute floor (observed ~400k on 1M, ~35k when misset) never fires below ratio.
+    manager.compaction_config.reactive_threshold_tokens = 35_000;
     let messages: Vec<_> = (0..20)
         .map(|_| make_text_message(Role::User, "x"))
         .collect();
     for _ in &messages {
         manager.notify_message_added();
     }
-    manager.update_observed_input_tokens(199_999);
-    assert!(!manager.should_compact_with(&messages));
-    manager.update_observed_input_tokens(200_000);
+    manager.update_observed_input_tokens(35_000);
+    assert!(
+        !manager.should_compact_with(&messages),
+        "3.5% must not compact"
+    );
+    manager.update_observed_input_tokens(799_999);
+    assert!(!manager.should_compact_with(&messages), "just below ratio");
+    manager.update_observed_input_tokens(800_000);
     assert!(manager.should_compact_with(&messages));
     assert!(!manager.should_compact_with(&messages[..1]));
 
-    manager.compaction_config.reactive_threshold_tokens = 0;
-    assert!(!manager.should_compact_with(&messages));
-    manager.update_observed_input_tokens(800_000);
-    assert!(manager.should_compact_with(&messages));
-
-    manager.compaction_config.reactive_threshold_tokens = 200_000;
     manager.compaction_config.reactive_threshold = 0.60;
     manager.set_budget(100_000);
     manager.update_observed_input_tokens(59_999);

@@ -367,6 +367,8 @@ pub struct CompactionConfig {
     /// Summary ceiling as a fraction of the token budget; overflow is
     /// offloaded to the session checkpoint file. Unset = no ceiling.
     pub max_summary_ratio: Option<f32>,
+    /// Consecutive no-edit compactions before handoff instead of compacting. Unset = off.
+    pub max_zero_progress_compactions: Option<usize>,
 }
 
 impl CompactionConfig {
@@ -413,6 +415,7 @@ impl Default for CompactionConfig {
             compaction_cooldown_turns: None,
             min_reclaim_tokens: None,
             max_summary_ratio: None,
+            max_zero_progress_compactions: None,
         }
     }
 }
