@@ -200,8 +200,7 @@ fn reactive_threshold_is_ratio_of_model_window_only() {
     let mut manager = CompactionManager::new().with_budget(1_000_000);
     manager.set_mode(crate::config::CompactionMode::Reactive);
     manager.compaction_config.reactive_threshold = 0.80;
-    // A low absolute floor must never fire below trigger_ratio * window
-    // (observed live: ~400k on a 1M window, ~35k when misset).
+    // An absolute floor (observed ~400k on 1M, ~35k when misset) never fires below ratio.
     manager.compaction_config.reactive_threshold_tokens = 35_000;
     let messages: Vec<_> = (0..20)
         .map(|_| make_text_message(Role::User, "x"))
@@ -1658,87 +1657,4 @@ fn partial_thrash_policy_fails_closed() {
     manager.compaction_config.compaction_cooldown_turns = Some(3);
     manager.update_observed_input_tokens(900);
     assert!(!manager.should_compact_with(&messages));
-}
-
-fn zero_progress_fixture(limit: Option<usize>) -> (CompactionManager, Vec<Message>) {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-    manager.set_mode(crate::config::CompactionMode::Reactive);
-    manager.compaction_config.max_zero_progress_compactions = limit;
-    let messages: Vec<_> = (0..(RECENT_TURNS_TO_KEEP + 8))
-        .map(|i| make_text_message(Role::User, &format!("turn {i}")))
-        .collect();
-    for m in &messages {
-        manager.notify_message_added_with(m);
-    }
-    (manager, messages)
-}
-
-#[test]
-fn zero_progress_compactions_trip_handoff() {
-    let (mut manager, messages) = zero_progress_fixture(Some(2));
-    manager.hard_compact_with(&messages).unwrap();
-    assert!(!manager.zero_progress_handoff_required(), "1 < limit");
-    manager.compacted_count = 0;
-    manager.hard_compact_with(&messages).unwrap();
-    assert!(
-        manager.zero_progress_handoff_required(),
-        "2 zero-progress compactions trip"
-    );
-    manager.update_observed_input_tokens(990);
-    assert!(
-        !manager.should_compact_with(&messages),
-        "a tripped breaker must not compact again"
-    );
-}
-
-#[test]
-fn file_mutation_between_compactions_resets_breaker() {
-    let (mut manager, messages) = zero_progress_fixture(Some(2));
-    manager.hard_compact_with(&messages).unwrap();
-    manager.notify_message_added_blocks(&[ContentBlock::ToolUse {
-        id: "t".into(),
-        name: "edit".into(),
-        input: serde_json::json!({"file_path": "a.rs"}),
-        thought_signature: None,
-    }]);
-    manager.compacted_count = 0;
-    manager.hard_compact_with(&messages).unwrap();
-    assert!(!manager.zero_progress_handoff_required());
-}
-
-#[test]
-fn zero_progress_breaker_off_when_unset() {
-    let (mut manager, messages) = zero_progress_fixture(None);
-    for _ in 0..3 {
-        manager.compacted_count = 0;
-        manager.hard_compact_with(&messages).unwrap();
-    }
-    assert!(!manager.zero_progress_handoff_required());
-}
-
-#[test]
-fn working_state_survives_compaction_intact() {
-    let (mut manager, messages) = zero_progress_fixture(None);
-    let state = WorkingState {
-        active_worktree_path: "/wt/x".into(),
-        active_branch: "fix/y".into(),
-        modified_files_stat: " a.rs | 2 +-".into(),
-        verified_facts: vec!["HEAD=abc".into()],
-        next_exact_edit_target: Some("a.rs".into()),
-    };
-    manager.set_working_state(state.clone());
-    manager.hard_compact_with(&messages).unwrap();
-    manager.compacted_count = 0;
-    manager.hard_compact_with(&messages).unwrap();
-    let text = &manager.active_summary.as_ref().unwrap().text;
-    assert!(
-        text.contains(&state.render()),
-        "block carried verbatim: {text}"
-    );
-    assert_eq!(
-        text.matches(jcode_compaction_core::WORKING_STATE_HEADER)
-            .count(),
-        1,
-        "exactly one current block after repeated compactions"
-    );
 }

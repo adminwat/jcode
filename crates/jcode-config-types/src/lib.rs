@@ -367,10 +367,7 @@ pub struct CompactionConfig {
     /// Summary ceiling as a fraction of the token budget; overflow is
     /// offloaded to the session checkpoint file. Unset = no ceiling.
     pub max_summary_ratio: Option<f32>,
-
-    /// Consecutive compactions with zero file edits/writes between them after
-    /// which auto-compaction stops and the session hands off to a fresh one.
-    /// Unset = breaker off (no built-in literal); 0 is rejected.
+    /// Consecutive no-edit compactions before handoff instead of compacting. Unset = off.
     pub max_zero_progress_compactions: Option<usize>,
 }
 

@@ -380,54 +380,6 @@ impl CompactionManager {
             jcode_compaction_core::count_file_mutations(content);
     }
 
-    /// Working state to carry verbatim through the next compaction.
-    pub fn set_working_state(&mut self, state: jcode_compaction_core::WorkingState) {
-        self.working_state = Some(state);
-    }
-
-    /// Configured zero-progress limit, validated (fails closed: None = off is
-    /// only allowed when unset; zero is rejected by config validation).
-    fn zero_progress_limit(&self) -> Option<usize> {
-        self.compaction_config.max_zero_progress_compactions
-    }
-
-    /// True when the session must checkpoint and hand off to a fresh session
-    /// instead of compacting again: `max_zero_progress_compactions` applied
-    /// compactions in a row with no file edits/writes between them.
-    pub fn zero_progress_handoff_required(&self) -> bool {
-        self.zero_progress_limit().is_some_and(|limit| {
-            jcode_compaction_core::zero_progress_trips(
-                limit,
-                self.consecutive_zero_progress_compactions,
-            )
-        })
-    }
-
-    /// Book-keeping after any applied compaction.
-    fn record_compaction_progress(&mut self) {
-        if self.file_mutations_since_last_compaction == 0 {
-            self.consecutive_zero_progress_compactions += 1;
-        } else {
-            self.consecutive_zero_progress_compactions = 0;
-        }
-        self.file_mutations_since_last_compaction = 0;
-        if self.zero_progress_handoff_required() {
-            crate::logging::warn(&format!(
-                "[compaction] zero_progress_handoff consecutive={} limit={:?}",
-                self.consecutive_zero_progress_compactions,
-                self.zero_progress_limit()
-            ));
-        }
-    }
-
-    /// Summary text with the current WorkingState block attached.
-    fn with_working_state(&self, text: String) -> String {
-        match &self.working_state {
-            Some(state) => state.attach(&text),
-            None => text,
-        }
-    }
-
     /// Backward-compatible alias for `notify_message_added`.
     /// Accepts (and ignores) the message — callers that haven't been
     /// updated yet can still call `add_message(msg)`.
@@ -2166,6 +2118,8 @@ fn pinned_root_prompt(all_messages: &[Message], compacted_count: usize) -> Vec<C
         .unwrap_or_default()
 }
 
+#[path = "compaction_progress.rs"]
+mod progress;
 #[path = "compaction_transfer.rs"]
 mod transfer;
 pub use transfer::build_transfer_compaction_state;
