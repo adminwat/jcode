@@ -143,6 +143,21 @@ impl Policy {
         ladder.get(idx).cloned()
     }
 
+    /// Effort a live turn should ESCALATE to, or `None` to leave the current level alone.
+    ///
+    /// Returns the phase effort for `task` only when it sits strictly above `current` on the
+    /// ladder: a planning or implementation prompt landing on a session pinned at `low` is raised,
+    /// while an operator who chose a higher level than the policy would is never stepped down
+    /// mid-session (the quota step-down is the one sanctioned way down). `current` unknown or off
+    /// the ladder means the provider has no effort to set, so nothing is returned.
+    pub(crate) fn escalated_effort(&self, task: &str, current: Option<&str>) -> Option<String> {
+        let want = self.effort_for(&self.classify_phase(task), &HashMap::new())?;
+        let ladder = self.effort_ladder();
+        let rank = |e: &str| ladder.iter().position(|x| x == e);
+        let (cur, want_rank) = (rank(current?)?, rank(&want)?);
+        (want_rank > cur).then_some(want)
+    }
+
     // ---- hierarchical step budget + wind-down -------------------------------------------------
 
     /// Step limits from the policy, as (pointer leaf, limit) pairs. Empty when unconfigured, so a

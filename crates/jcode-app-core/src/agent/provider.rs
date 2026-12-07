@@ -359,6 +359,29 @@ impl Agent {
         Ok(current)
     }
 
+    /// Raise this session's effort to the routing policy's level for the phase `user_message`
+    /// classifies into, when the current level is below it. Before this, the coordinator's effort
+    /// came from one static config pin for the whole session, so a complex implementation or
+    /// planning prompt ran at `low` and stalled. Escalate-only: see `Policy::escalated_effort`.
+    pub(super) fn apply_phase_effort(&mut self, user_message: &str) {
+        let Some(policy) = crate::server::turn_failover::best_fit_router::Policy::load() else {
+            return;
+        };
+        let current = self.provider.reasoning_effort();
+        let Some(next) = policy.escalated_effort(user_message, current.as_deref()) else {
+            return;
+        };
+        match self.set_reasoning_effort(&next) {
+            Ok(_) => crate::logging::info(&format!(
+                "routing-policy: effort escalated {} -> {next} for this turn's phase",
+                current.unwrap_or_default()
+            )),
+            Err(e) => crate::logging::warn(&format!(
+                "routing-policy: effort escalation to {next} failed: {e}"
+            )),
+        }
+    }
+
     pub fn set_agent_model_override(&mut self, target: &str, model: Option<String>) -> Result<()> {
         self.session.save_prepared()?;
         self.session.set_agent_model_override(target, model)

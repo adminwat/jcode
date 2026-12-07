@@ -55,6 +55,7 @@ impl Agent {
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
+        self.apply_phase_effort(user_message);
         let input_id = self.add_message(
             Role::User,
             vec![ContentBlock::Text {
@@ -97,6 +98,7 @@ impl Agent {
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
+        self.apply_phase_effort(user_message);
         let input_id = self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {
@@ -381,6 +383,9 @@ impl Agent {
         }
 
         let starts_turn = !continues_turn && (blocks.len() > 1 || !user_message.trim().is_empty());
+        if starts_turn {
+            self.apply_phase_effort(user_message);
+        }
         let input_id = self.add_message_with_display_role(Role::User, blocks, display_role);
         if starts_turn {
             self.begin_model_usage_turn(&input_id);
