@@ -555,6 +555,8 @@ pub(super) async fn execute_debug_command(
             "is_canary": agent.is_canary(),
             "provider": agent.provider_name(),
             "model": agent.provider_model(),
+            "reasoning_effort": agent.provider_reasoning_effort(),
+            "available_efforts": agent.provider_available_efforts(),
             "upstream_provider": agent.last_upstream_provider(),
         });
         if let Some(identity) = server_identity {
@@ -573,8 +575,23 @@ pub(super) async fn execute_debug_command(
 
     if trimmed == "help" {
         return Ok(
-            "debug commands: state, usage, history, tools, tools:full, mcp:servers, mcp:tools, mcp:connect:<server> <json>, mcp:disconnect:<server>, mcp:reload, mcp:call:<server>:<tool> <json>, last_response, message:<text>, message_async:<text>, swarm_message:<text>, swarm_message_async:<text>, tool:<name> <json>, queue_interrupt:<content>, queue_interrupt_urgent:<content>, agent:info, agent:context, agent:context:prepare, agent:memory, allocator, allocator:profile:on, allocator:profile:off, allocator:profile:prefix:<prefix>, allocator:profile:dump [path], jobs, job_status:<id>, job_wait:<id>, sessions, create_session, create_session:<path>, create_session:selfdev:<path>, set_model:<model>, set_provider:<name>, trigger_extraction, available_models, reload, help".to_string()
+            "debug commands: state, usage, history, tools, tools:full, mcp:servers, mcp:tools, mcp:connect:<server> <json>, mcp:disconnect:<server>, mcp:reload, mcp:call:<server>:<tool> <json>, last_response, message:<text>, message_async:<text>, swarm_message:<text>, swarm_message_async:<text>, tool:<name> <json>, queue_interrupt:<content>, queue_interrupt_urgent:<content>, agent:info, agent:context, agent:context:prepare, agent:memory, allocator, allocator:profile:on, allocator:profile:off, allocator:profile:prefix:<prefix>, allocator:profile:dump [path], jobs, job_status:<id>, job_wait:<id>, sessions, create_session, create_session:<path>, create_session:selfdev:<path>, set_model:<model>, set_effort:<level>, set_provider:<name>, trigger_extraction, available_models, reload, help".to_string()
         );
+    }
+
+    if let Some(level) = trimmed.strip_prefix("set_effort:") {
+        let level = level.trim();
+        if level.is_empty() {
+            return Err(anyhow::anyhow!("set_effort: requires an effort level"));
+        }
+        let mut agent = agent.lock().await;
+        let effort = agent.set_validated_reasoning_effort(level)?;
+        let payload = serde_json::json!({
+            "reasoning_effort": effort,
+            "available_efforts": agent.provider_available_efforts(),
+            "model": agent.provider_model(),
+        });
+        return Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string()));
     }
 
     if trimmed.starts_with("set_model:") {

@@ -1007,6 +1007,17 @@ pub struct HooksConfig {
     /// Max milliseconds to wait for the pre_tool gate before failing open
     /// (default: 5000). Env override: JCODE_HOOK_PRE_TOOL_TIMEOUT_MS.
     pub pre_tool_timeout_ms: u64,
+    /// Synchronous prompt-routing hook, run once per user turn before the user
+    /// message is added. Receives the prompt on stdin plus MODEL, SOURCE,
+    /// CURRENT_EFFORT and AVAILABLE_EFFORTS (comma list from the active
+    /// provider). A JSON stdout with `hookSpecificOutput.reasoningEffort` sets
+    /// the session's effort for this and later requests; a value the provider
+    /// does not support is rejected and the effort is left unchanged.
+    /// Env override: JCODE_HOOK_PROMPT_ROUTE.
+    pub prompt_route: Option<HookCommands>,
+    /// Max milliseconds to wait for each prompt_route hook (default: 2000).
+    /// A timeout applies nothing. Env override: JCODE_HOOK_PROMPT_ROUTE_TIMEOUT_MS.
+    pub prompt_route_timeout_ms: u64,
 }
 
 impl Default for HooksConfig {
@@ -1023,6 +1034,8 @@ impl Default for HooksConfig {
             post_tool_feedback: None,
             post_tool_feedback_timeout_ms: 10_000,
             pre_tool_timeout_ms: 5000,
+            prompt_route: None,
+            prompt_route_timeout_ms: 2000,
         }
     }
 }

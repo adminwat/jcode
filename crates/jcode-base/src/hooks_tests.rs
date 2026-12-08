@@ -650,3 +650,116 @@ fn retention_payload_omits_whole_fields_instead_of_invalid_json() {
         serde_json::json!(["last_assistant_text"])
     );
 }
+
+#[test]
+fn prompt_route_effort_reads_hook_specific_output_and_ignores_noise() {
+    assert_eq!(
+        parse_prompt_route_effort(r#"{"hookSpecificOutput":{"reasoningEffort":"high"}}"#)
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        parse_prompt_route_effort(r#"{"reasoningEffort":" low "}"#).as_deref(),
+        Some("low")
+    );
+    for noise in [
+        "",
+        "high",
+        "{not json",
+        r#"{"hookSpecificOutput":{}}"#,
+        r#"{"reasoningEffort":""}"#,
+    ] {
+        assert_eq!(parse_prompt_route_effort(noise), None, "{noise:?}");
+    }
+}
+
+#[cfg(unix)]
+fn prompt_route_test_config(hook: &str, timeout_ms: u64) -> impl Drop + use<> {
+    struct EnvReset(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for EnvReset {
+        fn drop(&mut self) {
+            for (key, previous) in self.0.drain(..) {
+                match previous {
+                    Some(value) => crate::env::set_var(key, value),
+                    None => crate::env::remove_var(key),
+                }
+            }
+        }
+    }
+    let reset = EnvReset(vec![
+        (
+            "JCODE_HOOK_PROMPT_ROUTE",
+            std::env::var_os("JCODE_HOOK_PROMPT_ROUTE"),
+        ),
+        (
+            "JCODE_HOOK_PROMPT_ROUTE_TIMEOUT_MS",
+            std::env::var_os("JCODE_HOOK_PROMPT_ROUTE_TIMEOUT_MS"),
+        ),
+    ]);
+    crate::env::set_var("JCODE_HOOK_PROMPT_ROUTE", hook);
+    crate::env::set_var("JCODE_HOOK_PROMPT_ROUTE_TIMEOUT_MS", timeout_ms.to_string());
+    reset
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn prompt_route_hook_receives_prompt_and_ladder_and_returns_effort() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let hook = write_executable_script(
+        temp.path(),
+        "route.sh",
+        "#!/bin/sh\nprompt=$(cat)\ncase \"$prompt\" in *plan*) e=high ;; *) e=low ;; esac\n\
+         [ \"$JCODE_HOOK_AVAILABLE_EFFORTS\" = \"low,high\" ] || exit 3\n\
+         printf '{\"hookSpecificOutput\":{\"reasoningEffort\":\"%s\"}}' \"$e\"\n",
+    );
+    let _env = prompt_route_test_config(&hook.to_string_lossy(), 2000);
+    let event = HookEvent::new("prompt_route")
+        .session_id("ses_route")
+        .field("AVAILABLE_EFFORTS", "low,high");
+    assert_eq!(
+        run_prompt_route(&event, "plan the work").await.as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        run_prompt_route(&event, "fix a typo").await.as_deref(),
+        Some("low")
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn prompt_route_hook_failures_apply_nothing() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let failing = write_executable_script(
+        temp.path(),
+        "fail.sh",
+        "#!/bin/sh\ncat >/dev/null\necho '{\"reasoningEffort\":\"high\"}'\nexit 1\n",
+    );
+    let slow = write_executable_script(
+        temp.path(),
+        "slow.sh",
+        "#!/bin/sh\nsleep 5\necho '{\"reasoningEffort\":\"high\"}'\n",
+    );
+    let event = HookEvent::new("prompt_route").session_id("ses_route");
+    {
+        let _env = prompt_route_test_config(&failing.to_string_lossy(), 2000);
+        assert_eq!(
+            run_prompt_route(&event, "x").await,
+            None,
+            "non-zero exit applies nothing"
+        );
+    }
+    let _env = prompt_route_test_config(&slow.to_string_lossy(), 200);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        run_prompt_route(&event, "x").await,
+        None,
+        "a timeout applies nothing"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "the timeout bounds the turn"
+    );
+}

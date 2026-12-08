@@ -56,6 +56,7 @@ impl Agent {
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         self.apply_phase_effort(user_message);
+        self.apply_prompt_route_effort(user_message, "run").await;
         let input_id = self.add_message(
             Role::User,
             vec![ContentBlock::Text {
@@ -99,6 +100,7 @@ impl Agent {
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         self.apply_phase_effort(user_message);
+        self.apply_prompt_route_effort(user_message, "run").await;
         let input_id = self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {
@@ -263,6 +265,20 @@ impl Agent {
             display_role,
             continues_turn,
         )?;
+        // A new user turn (not a reload continuation) is routed after the phase
+        // escalation inside the append above and before the first model request,
+        // so the hook has the last word on this turn's effort. Clients learn the
+        // move through the same event a picker change sends (id 0: no request).
+        if !continues_turn
+            && !user_message.trim().is_empty()
+            && let Some(effort) = self.apply_prompt_route_effort(&user_message, "chat").await
+        {
+            let _ = event_tx.send(ServerEvent::ReasoningEffortChanged {
+                id: 0,
+                effort: Some(effort),
+                error: None,
+            });
+        }
         // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
         // into the transcript after the prompt, never into the system prompt.
         // The system prompt precedes every message, so changing it for one turn

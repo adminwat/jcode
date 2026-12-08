@@ -226,6 +226,10 @@ impl Agent {
         self.provider.reasoning_effort()
     }
 
+    pub fn provider_available_efforts(&self) -> Vec<&'static str> {
+        self.provider.available_efforts()
+    }
+
     pub fn provider_model(&self) -> String {
         let model = self.provider.model();
         self.provider

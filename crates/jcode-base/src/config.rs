@@ -216,6 +216,8 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_HOOK_POST_TOOL",
     "JCODE_HOOK_POST_TOOL_FEEDBACK",
     "JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS",
+    "JCODE_HOOK_PROMPT_ROUTE",
+    "JCODE_HOOK_PROMPT_ROUTE_TIMEOUT_MS",
     "JCODE_HOOK_SESSION_END",
     "JCODE_HOOK_SESSION_START",
     "JCODE_HOOK_TURN_END",
@@ -879,6 +881,18 @@ pub struct ToolConfig {
     /// JavaScript in an embedded QuickJS sandbox able to call every other
     /// tool (including MCP tools). Enabled by default.
     pub codemode: bool,
+    /// Background commands: wall-clock limit in milliseconds after which the
+    /// whole process group is killed. Unset = no runtime watchdog. A per-call
+    /// `timeout` still applies and the stricter of the two wins.
+    pub background_max_runtime_ms: Option<u64>,
+    /// Background commands: kill the whole process group after this many
+    /// milliseconds with no output on stdout or stderr. Unset = no idle
+    /// watchdog.
+    pub background_idle_timeout_ms: Option<u64>,
+    /// Background commands: bytes of a single output line kept before the rest
+    /// of that line is dropped, so a newline-free stream cannot grow a task
+    /// buffer without bound. Unset = no per-line cap.
+    pub background_max_line_bytes: Option<usize>,
 }
 
 impl Default for ToolConfig {
@@ -893,6 +907,9 @@ impl Default for ToolConfig {
             mcp_tools: McpToolsMode::Auto,
             mcp_tools_token_threshold: 8_000,
             codemode: true,
+            background_max_runtime_ms: None,
+            background_idle_timeout_ms: None,
+            background_max_line_bytes: None,
         }
     }
 }

@@ -667,7 +667,11 @@ pub(super) async fn handle_debug_client(
                                     .await
                                     {
                                         Ok((_session, agent)) => {
-                                            execute_debug_command(
+                                            let effort_target = cmd
+                                                .trim()
+                                                .starts_with("set_effort:")
+                                                .then(|| _session.clone());
+                                            let result = execute_debug_command(
                                                 agent,
                                                 cmd,
                                                 Arc::clone(&debug_jobs),
@@ -680,7 +684,34 @@ pub(super) async fn handle_debug_client(
                                                     ),
                                                 }),
                                             )
-                                            .await
+                                            .await;
+                                            // A socket effort change must move every attached
+                                            // client's status line, not only answer the socket.
+                                            if let (Some(target), Ok(output)) =
+                                                (effort_target, result.as_ref())
+                                            {
+                                                let effort =
+                                                    serde_json::from_str::<serde_json::Value>(
+                                                        output,
+                                                    )
+                                                    .ok()
+                                                    .and_then(|v| {
+                                                        v["reasoning_effort"]
+                                                            .as_str()
+                                                            .map(str::to_string)
+                                                    });
+                                                fanout_session_event(
+                                                    &swarm_members,
+                                                    &target,
+                                                    ServerEvent::ReasoningEffortChanged {
+                                                        id: 0,
+                                                        effort,
+                                                        error: None,
+                                                    },
+                                                )
+                                                .await;
+                                            }
+                                            result
                                         }
                                         Err(e) => Err(e),
                                     }

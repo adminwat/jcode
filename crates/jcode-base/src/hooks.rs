@@ -239,6 +239,7 @@ pub fn hook_commands(event: &str) -> Vec<String> {
         "pre_tool" => hooks.pre_tool.as_ref(),
         "post_tool" => hooks.post_tool.as_ref(),
         "post_tool_feedback" => hooks.post_tool_feedback.as_ref(),
+        "prompt_route" => hooks.prompt_route.as_ref(),
         _ => None,
     };
     raw.into_iter()
@@ -764,6 +765,92 @@ async fn run_post_tool_feedback_command(
         text.push_str("\n[feedback truncated]");
     }
     Some(text)
+}
+
+/// Read the reasoning effort a prompt-routing hook asks for:
+/// `hookSpecificOutput.reasoningEffort` (or top-level `reasoningEffort`) in a
+/// JSON object on stdout. Anything else (plain text, invalid JSON, a missing or
+/// empty field) requests nothing. Validation against the provider happens in
+/// the caller, which knows the provider's ladder.
+pub fn parse_prompt_route_effort(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let value: Value = serde_json::from_str(trimmed).ok()?;
+    let specific = value.get("hookSpecificOutput").unwrap_or(&Value::Null);
+    json_str(specific, "reasoningEffort")
+        .or_else(|| json_str(&value, "reasoningEffort"))
+        .map(str::to_string)
+}
+
+/// Run the `prompt_route` hooks for a new user turn, in declaration order, and
+/// return the last reasoning effort any of them requested.
+///
+/// Synchronous by design: the effort must be applied before the model request
+/// it routes. Each hook gets the event env vars plus the prompt on stdin, under
+/// `prompt_route_timeout_ms`. A timeout, spawn failure, non-zero exit or
+/// non-JSON stdout contributes nothing, so a broken router never stalls a turn.
+pub async fn run_prompt_route(event: &HookEvent, prompt: &str) -> Option<String> {
+    let command_lines = hook_commands("prompt_route");
+    if command_lines.is_empty() {
+        return None;
+    }
+    let timeout = std::time::Duration::from_millis(
+        crate::config::config().hooks.prompt_route_timeout_ms.max(1),
+    );
+    let mut requested = None;
+    for command_line in command_lines {
+        let std_cmd = match build_hook_process(&command_line, event) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "Hook 'prompt_route' command '{command_line}' is invalid: {error}"
+                ));
+                continue;
+            }
+        };
+        let mut cmd = tokio::process::Command::from(std_cmd);
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let Ok(mut child) = cmd.spawn() else {
+            crate::logging::warn(&format!(
+                "Hook 'prompt_route' command '{command_line}' failed to start"
+            ));
+            continue;
+        };
+        let output = tokio::time::timeout(timeout, async {
+            if let Some(mut stdin) = child.stdin.take() {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(prompt.as_bytes()).await;
+            }
+            child.wait_with_output().await
+        })
+        .await;
+        match output {
+            Ok(Ok(output)) if output.status.success() => {
+                if let Some(effort) =
+                    parse_prompt_route_effort(&String::from_utf8_lossy(&output.stdout))
+                {
+                    requested = Some(effort);
+                }
+            }
+            Ok(Ok(output)) => crate::logging::warn(&format!(
+                "Hook 'prompt_route' command '{command_line}' exited {:?}; no effort applied",
+                output.status.code()
+            )),
+            Ok(Err(error)) => crate::logging::warn(&format!(
+                "Hook 'prompt_route' command '{command_line}' failed: {error}"
+            )),
+            Err(_) => crate::logging::warn(&format!(
+                "Hook 'prompt_route' command '{command_line}' timed out after {}ms",
+                timeout.as_millis()
+            )),
+        }
+    }
+    requested
 }
 
 #[cfg(test)]

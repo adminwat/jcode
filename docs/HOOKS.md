@@ -17,13 +17,16 @@ session_end   = ""                            # observer
 pre_tool      = "~/bin/jcode-tool-policy"     # gate
 post_tool     = ""                            # observer
 post_tool_feedback = "~/bin/jcode-vale"       # feeds output back to the model
+prompt_route  = "~/bin/jcode-route"          # picks this turn's reasoning effort
 pre_tool_timeout_ms = 5000
 post_tool_feedback_timeout_ms = 10000
+prompt_route_timeout_ms = 2000
 ```
 
-All eight command keys (`pre_tool_transform`, `turn_start`, `turn_end`,
-`session_start`, `session_end`, `pre_tool`, `post_tool`, and
-`post_tool_feedback`) accept either a command string or an array of strings.
+All nine command keys (`pre_tool_transform`, `turn_start`, `turn_end`,
+`session_start`, `session_end`, `pre_tool`, `post_tool`,
+`post_tool_feedback`, and `prompt_route`) accept either a command string or an
+array of strings.
 Independent plugins can share an event without a dispatcher:
 
 ```toml
@@ -152,6 +155,31 @@ while IFS= read -r path; do
 done <<<"$JCODE_HOOK_TOUCHED_PATHS"
 exit 0
 ```
+
+## Prompt routing hook: `prompt_route`
+
+Runs synchronously once per user turn, before the turn's first model request.
+The prompt arrives on stdin. Extra fields: `JCODE_HOOK_MODEL`,
+`JCODE_HOOK_SOURCE` (`chat` or `run`), `JCODE_HOOK_CURRENT_EFFORT`, and
+`JCODE_HOOK_AVAILABLE_EFFORTS` (comma list: the active provider's own ladder).
+
+To change the session's reasoning effort, exit 0 and print:
+
+```json
+{"hookSpecificOutput": {"reasoningEffort": "high"}}
+```
+
+The value must be on the provider's ladder. Anything else is rejected and the
+effort does not move (fail closed). An accepted effort applies to this and all
+later requests, is saved on the session (so it survives compaction, reload
+and resume), and is announced to attached clients as `reasoning_effort_changed`
+so the status line updates. A non-zero exit, a timeout
+(`prompt_route_timeout_ms`), or non-JSON stdout changes nothing. With several
+commands, the last one that names an effort wins.
+
+The debug socket offers the same validated control: `set_effort:<level>`
+(rejects values outside the ladder) and `state` (reports `reasoning_effort`
+and `available_efforts`).
 
 ## Gate hook: `pre_tool`
 

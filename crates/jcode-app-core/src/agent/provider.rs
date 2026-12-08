@@ -359,6 +359,76 @@ impl Agent {
         Ok(current)
     }
 
+    /// Set an effort that came from outside the operator's own picker (the
+    /// prompt_route hook, the debug socket). Fails closed: the value must be on
+    /// the active provider's own ladder (`available_efforts`), so an unknown or
+    /// unsupported level is refused before the provider is touched and the
+    /// current effort stays as it was. A provider that advertises no ladder
+    /// accepts no routed effort at all.
+    pub fn set_validated_reasoning_effort(&mut self, effort: &str) -> Result<Option<String>> {
+        let requested = effort.trim().to_ascii_lowercase();
+        let available = self.provider.available_efforts();
+        if !available.iter().any(|level| *level == requested) {
+            anyhow::bail!(
+                "reasoning effort '{}' is not supported by {} model '{}' (available: {})",
+                effort.trim(),
+                self.provider.name(),
+                self.provider.model(),
+                if available.is_empty() {
+                    "none".to_string()
+                } else {
+                    available.join(", ")
+                }
+            );
+        }
+        self.set_reasoning_effort(&requested)
+    }
+
+    /// Ask the `prompt_route` hooks which effort this turn should run at and
+    /// apply it before the user message (and so the model request) is built.
+    /// Returns the new effort when one was applied, so the caller can tell its
+    /// clients the effort moved. A rejected value is logged and changes nothing.
+    pub(crate) async fn apply_prompt_route_effort(
+        &mut self,
+        user_message: &str,
+        source: &str,
+    ) -> Option<String> {
+        if !crate::hooks::hook_configured("prompt_route") {
+            return None;
+        }
+        let current = self.provider.reasoning_effort();
+        let mut event = crate::hooks::HookEvent::new("prompt_route")
+            .session_id(self.session.id.clone())
+            .field("MODEL", self.provider_model())
+            .field("SOURCE", source.to_string())
+            .field("CURRENT_EFFORT", current.clone().unwrap_or_default())
+            .field(
+                "AVAILABLE_EFFORTS",
+                self.provider.available_efforts().join(","),
+            );
+        if let Some(cwd) = self.working_dir() {
+            event = event.cwd(cwd);
+        }
+        let requested = crate::hooks::run_prompt_route(&event, user_message).await?;
+        if current.as_deref() == Some(requested.trim().to_ascii_lowercase().as_str()) {
+            return None;
+        }
+        match self.set_validated_reasoning_effort(&requested) {
+            Ok(applied) => {
+                crate::logging::info(&format!(
+                    "prompt_route: reasoning effort {} -> {}",
+                    current.unwrap_or_default(),
+                    applied.clone().unwrap_or_default()
+                ));
+                applied
+            }
+            Err(e) => {
+                crate::logging::warn(&format!("prompt_route: rejected: {e}"));
+                None
+            }
+        }
+    }
+
     /// Raise this session's effort to the routing policy's level for the phase `user_message`
     /// classifies into, when the current level is below it. Before this, the coordinator's effort
     /// came from one static config pin for the whole session, so a complex implementation or

@@ -629,6 +629,12 @@ impl Config {
                 self.hooks.pre_tool_timeout_ms = parsed;
             }
         }
+        hook_env_override(&mut self.hooks.prompt_route, "JCODE_HOOK_PROMPT_ROUTE");
+        if let Ok(v) = std::env::var("JCODE_HOOK_PROMPT_ROUTE_TIMEOUT_MS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.hooks.prompt_route_timeout_ms = parsed;
+        }
 
         // Web search
         if let Ok(v) = std::env::var("JCODE_WEBSEARCH_ENGINE")
