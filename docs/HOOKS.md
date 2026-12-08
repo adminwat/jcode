@@ -13,6 +13,8 @@ sessions appear*); lifecycle hooks tell you *what is happening inside them*.
 turn_start    = "~/bin/jcode-turn-busy"       # observer
 turn_end      = "~/bin/jcode-turn-notify"     # observer
 session_start = ""                            # observer
+startup_context = "~/bin/jcode-startup-context" # fail-closed model prerequisite
+startup_context_timeout_ms = 10000
 session_end   = ""                            # observer
 pre_tool      = "~/bin/jcode-tool-policy"     # gate
 post_tool     = ""                            # observer
@@ -23,8 +25,8 @@ post_tool_feedback_timeout_ms = 10000
 prompt_route_timeout_ms = 2000
 ```
 
-All nine command keys (`pre_tool_transform`, `turn_start`, `turn_end`,
-`session_start`, `session_end`, `pre_tool`, `post_tool`,
+All ten command keys (`pre_tool_transform`, `turn_start`, `turn_end`,
+`session_start`, `startup_context`, `session_end`, `pre_tool`, `post_tool`,
 `post_tool_feedback`, and `prompt_route`) accept either a command string or an
 array of strings.
 Independent plugins can share an event without a dispatcher:
@@ -45,7 +47,8 @@ Env overrides (always win; empty value disables a config hook):
 `JCODE_HOOK_TURN_START`, `JCODE_HOOK_TURN_END`, `JCODE_HOOK_SESSION_START`, `JCODE_HOOK_SESSION_END`,
 `JCODE_HOOK_PRE_TOOL`, `JCODE_HOOK_POST_TOOL`, `JCODE_HOOK_PRE_TOOL_TIMEOUT_MS`,
 `JCODE_HOOK_POST_TOOL_FEEDBACK`, `JCODE_HOOK_POST_TOOL_FEEDBACK_TIMEOUT_MS`,
-`JCODE_HOOK_PRE_TOOL_TRANSFORM`, `JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS`.
+`JCODE_HOOK_PRE_TOOL_TRANSFORM`, `JCODE_HOOK_PRE_TOOL_TRANSFORM_TIMEOUT_MS`,
+`JCODE_HOOK_STARTUP_CONTEXT`, `JCODE_HOOK_STARTUP_CONTEXT_TIMEOUT_MS`.
 Command overrides accept a command string or a TOML array of strings, for
 example `JCODE_HOOK_TURN_END='["notify-one", "notify-two"]'`.
 
@@ -64,6 +67,35 @@ example `JCODE_HOOK_TURN_END='["notify-one", "notify-two"]'`.
 | `JCODE_HOOK_CWD` | Session working directory |
 | `JCODE_HOOK_PAYLOAD` | JSON object mirroring all fields (capped at 16 KB) |
 | `JCODE_HOOKS_DISABLED` | Always `1`; suppresses hooks in nested jcode calls (recursion guard) |
+
+## Startup prerequisite: `startup_context`
+
+Unlike the detached `session_start` observer, `startup_context` runs synchronously
+before the first model request. It receives the common HookEvent environment and
+JSON on stdin, plus `JCODE_HOOK_SOURCE` (`create` or `resume`) and `JCODE_HOOK_MODEL`.
+Each command must return empty stdout or this JSON envelope:
+
+```json
+{"hookSpecificOutput":{"hookEventName":"startup_context","additionalContext":"Full startup context"}}
+```
+
+Empty stdout is a successful empty context, suitable for an unregistered working
+directory. Commands run in declaration order, joining returned contexts with two
+newlines. Nonzero exit, malformed output, missing or incorrectly typed fields,
+process failure, or timeout blocks the model request. The timeout is per command
+and defaults to 10 seconds. There is no fail-open fallback.
+
+The full result is saved in the Session before requesting the model and appended
+to its system prompt, including custom prompts. Compaction does not summarize or
+discard this stored context. Later turns and resumed sessions reuse it without
+rerunning the hook when session ID, working directory, and configured command
+list match. A changed cache key requires a successful fresh hook run. An empty
+result is cached too. Provider prewarming and manual compaction cannot bypass an
+unresolved startup prerequisite.
+
+Re-run the transport checks with
+`cargo test --profile selfdev -p jcode --test startup_context -- --test-threads=1`.
+They inspect real HTTP request bodies and exercise actual summary compaction.
 
 ## Observer hooks
 
