@@ -791,7 +791,10 @@ fn turn_effort_escalates_from_a_low_pin_but_never_steps_an_operator_down() {
         Some(execution.clone())
     );
     // Already at or above the phase level: untouched.
-    assert_eq!(p.escalated_effort("fix the handler", Some(&execution)), None);
+    assert_eq!(
+        p.escalated_effort("fix the handler", Some(&execution)),
+        None
+    );
     assert_eq!(p.escalated_effort("fix the handler", Some("xhigh")), None);
     // No current effort (provider without the knob) or an unknown level: nothing to set.
     assert_eq!(p.escalated_effort("plan it", None), None);

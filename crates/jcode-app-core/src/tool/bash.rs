@@ -754,7 +754,9 @@ enum BackgroundEnd {
 
 /// Append `bytes` to the line being built, keeping at most `cap` bytes total.
 fn push_capped(kept: &mut Vec<u8>, cap: Option<usize>, bytes: &[u8]) {
-    let room = cap.map_or(bytes.len(), |cap| cap.saturating_sub(kept.len()).min(bytes.len()));
+    let room = cap.map_or(bytes.len(), |cap| {
+        cap.saturating_sub(kept.len()).min(bytes.len())
+    });
     kept.extend_from_slice(&bytes[..room]);
 }
 
@@ -882,8 +884,12 @@ async fn stream_and_reap_background(
     let mut last_output = started;
     let mut exit = None;
     let end = loop {
-        let runtime_at = limits.runtime.map(|limit| (started + limit, BackgroundEnd::RuntimeLimit));
-        let idle_at = limits.idle.map(|limit| (last_output + limit, BackgroundEnd::IdleLimit));
+        let runtime_at = limits
+            .runtime
+            .map(|limit| (started + limit, BackgroundEnd::RuntimeLimit));
+        let idle_at = limits
+            .idle
+            .map(|limit| (last_output + limit, BackgroundEnd::IdleLimit));
         let deadline = match (runtime_at, idle_at) {
             (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
             (a, b) => a.or(b),
@@ -933,8 +939,14 @@ async fn stream_and_reap_background(
     // descriptors. A writer that escaped the group never holds this open.
     #[cfg(unix)]
     {
-        let out = stdout.as_mut().map(CappedLines::drain_ready).unwrap_or_default();
-        let err = stderr.as_mut().map(CappedLines::drain_ready).unwrap_or_default();
+        let out = stdout
+            .as_mut()
+            .map(CappedLines::drain_ready)
+            .unwrap_or_default();
+        let err = stderr
+            .as_mut()
+            .map(CappedLines::drain_ready)
+            .unwrap_or_default();
         for (lines, is_stderr) in [(out, false), (err, true)] {
             for line in lines {
                 handle_background_output_line(output_path, file, &line, is_stderr).await;
