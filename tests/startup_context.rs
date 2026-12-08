@@ -311,6 +311,9 @@ async fn startup_context_failures_prevent_wire_requests() {
     for body in [
         "exit 9",
         "printf not-json",
+        "printf '\\377'",
+        "printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"startup_context\",\"additionalContext\":42}}'",
+        "printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"startup_context\",\"additionalContext\":\"context\"}} trailing'",
         "sleep 2",
         "printf '{}'",
         "printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"wrong\",\"additionalContext\":\"bad\"}}'",
