@@ -194,40 +194,39 @@ pub(super) async fn execute_debug_command(
         return Ok(output);
     }
 
-    if trimmed.starts_with("queue_interrupt:") {
-        let content = trimmed
-            .strip_prefix("queue_interrupt:")
-            .unwrap_or("")
-            .trim();
+    for (prefix, urgent, reply) in [
+        ("queue_interrupt:", false, "queued"),
+        ("queue_interrupt_urgent:", true, "queued (urgent)"),
+    ] {
+        let Some(content) = trimmed.strip_prefix(prefix).map(str::trim) else {
+            continue;
+        };
         if content.is_empty() {
-            return Err(anyhow::anyhow!("queue_interrupt: requires content"));
+            return Err(anyhow::anyhow!("{prefix} requires content"));
+        }
+        // Through the session's live interrupt queue when it exists, like `cancel`:
+        // a session mid-turn holds the agent lock for the whole turn, and an
+        // injector waiting on it (the control plane's daemon alerts) timed out.
+        if let Some(control) = match &interrupt_context {
+            Some(ctx) => ctx.control_handle().await,
+            None => None,
+        } {
+            control.queue_soft_interrupt(
+                content.to_string(),
+                Vec::new(),
+                urgent,
+                SoftInterruptSource::User,
+            );
+            return Ok(reply.to_string());
         }
         let agent = agent.lock().await;
         agent.queue_soft_interrupt(
             content.to_string(),
             Vec::new(),
-            false,
+            urgent,
             SoftInterruptSource::User,
         );
-        return Ok("queued".to_string());
-    }
-
-    if trimmed.starts_with("queue_interrupt_urgent:") {
-        let content = trimmed
-            .strip_prefix("queue_interrupt_urgent:")
-            .unwrap_or("")
-            .trim();
-        if content.is_empty() {
-            return Err(anyhow::anyhow!("queue_interrupt_urgent: requires content"));
-        }
-        let agent = agent.lock().await;
-        agent.queue_soft_interrupt(
-            content.to_string(),
-            Vec::new(),
-            true,
-            SoftInterruptSource::User,
-        );
-        return Ok("queued (urgent)".to_string());
+        return Ok(reply.to_string());
     }
 
     if trimmed.starts_with("tool:") {
@@ -991,5 +990,58 @@ mod tests {
         let pending = queue.lock().expect("queue lock should not be poisoned");
         assert_eq!(pending.len(), 1);
         assert!(pending[0].urgent);
+    }
+
+    #[tokio::test]
+    async fn debug_queue_interrupt_does_not_wait_for_busy_agent_lock() {
+        // The control plane's daemon alerts arrive as `queue_interrupt:` against a
+        // session mid-turn; the agent lock is held for that whole turn.
+        let provider: Arc<dyn Provider> = Arc::new(TestProvider);
+        let registry = Registry::new(provider.clone()).await;
+        let agent = Arc::new(AsyncMutex::new(Agent::new(provider, registry)));
+        let session_id = agent.lock().await.session_id().to_string();
+        let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shutdown_signals = Arc::new(RwLock::new(HashMap::from([(
+            session_id.clone(),
+            InterruptSignal::new(),
+        )])));
+        let soft_interrupt_queues = Arc::new(RwLock::new(HashMap::from([(
+            session_id.clone(),
+            queue.clone(),
+        )])));
+        let _busy_agent_lock = agent.lock().await;
+        for (command, urgent, reply) in [
+            ("queue_interrupt:daemon alert", false, "queued"),
+            (
+                "queue_interrupt_urgent:daemon alert",
+                true,
+                "queued (urgent)",
+            ),
+        ] {
+            let output = tokio::time::timeout(
+                Duration::from_millis(200),
+                execute_debug_command(
+                    Arc::clone(&agent),
+                    command,
+                    Arc::new(RwLock::new(HashMap::new())),
+                    None,
+                    Some(DebugInterruptContext {
+                        session_id: session_id.clone(),
+                        shutdown_signals: Arc::clone(&shutdown_signals),
+                        soft_interrupt_queues: Arc::clone(&soft_interrupt_queues),
+                    }),
+                ),
+            )
+            .await
+            .expect("queue_interrupt must not block on the busy agent lock")
+            .expect("queue_interrupt should succeed");
+            assert_eq!(output, reply);
+            let pending = queue.lock().expect("queue lock should not be poisoned");
+            assert_eq!(pending.last().map(|p| p.urgent), Some(urgent));
+            assert_eq!(
+                pending.last().map(|p| p.content.as_str()),
+                Some("daemon alert")
+            );
+        }
     }
 }
