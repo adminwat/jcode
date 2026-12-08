@@ -3,6 +3,59 @@ use crate::logging;
 use crate::message::{Message, ToolDefinition};
 
 impl Agent {
+    fn cached_startup_context(
+        &self,
+        commands: &[String],
+    ) -> Option<&crate::session::StoredStartupContext> {
+        self.session.startup_context.as_ref().filter(|cached| {
+            cached.session_id == self.session.id
+                && cached.cwd == self.session.working_dir
+                && cached.commands == commands
+        })
+    }
+
+    pub(super) fn startup_context_ready(&self) -> bool {
+        let commands = crate::hooks::hook_commands("startup_context");
+        commands.is_empty() || self.cached_startup_context(&commands).is_some()
+    }
+
+    pub(super) async fn ensure_startup_context(&mut self) -> anyhow::Result<()> {
+        let commands = crate::hooks::hook_commands("startup_context");
+        if commands.is_empty() || self.cached_startup_context(&commands).is_some() {
+            return Ok(());
+        }
+        let mut event = crate::hooks::HookEvent::new("startup_context")
+            .session_id(&self.session.id)
+            .field("SOURCE", self.startup_context_source)
+            .field("MODEL", self.provider.model());
+        event.cwd = self.session.working_dir.clone();
+        let context = crate::hooks::run_startup_context(&event, &commands).await?;
+        let previous = self
+            .session
+            .startup_context
+            .replace(crate::session::StoredStartupContext {
+                session_id: self.session.id.clone(),
+                cwd: self.session.working_dir.clone(),
+                commands,
+                context,
+            });
+        if let Err(error) = self.session.save() {
+            self.session.startup_context = previous;
+            return Err(error.context("startup_context persistence"));
+        }
+        Ok(())
+    }
+
+    fn append_startup_context(&self, prompt: &mut String) {
+        let commands = crate::hooks::hook_commands("startup_context");
+        if let Some(cached) = self.cached_startup_context(&commands) {
+            if !cached.context.is_empty() {
+                prompt.push_str("\n\n");
+                prompt.push_str(&cached.context);
+            }
+        }
+    }
+
     pub(crate) fn runtime_skills_snapshot(&self) -> serde_json::Value {
         let registry = self.current_skills_snapshot();
         let mut loaded = registry.list();
@@ -135,8 +188,10 @@ impl Agent {
         memory_prompt: Option<&str>,
     ) -> crate::prompt::SplitSystemPrompt {
         if let Some(ref override_prompt) = self.session.system_prompt {
+            let mut static_part = override_prompt.clone();
+            self.append_startup_context(&mut static_part);
             return crate::prompt::SplitSystemPrompt {
-                static_part: override_prompt.clone(),
+                static_part,
                 dynamic_part: String::new(),
             };
         }
@@ -156,7 +211,7 @@ impl Agent {
             .as_ref()
             .map(std::path::PathBuf::from);
 
-        let (split, _context_info) = crate::prompt::build_system_prompt_split_with_agents_md(
+        let (mut split, _context_info) = crate::prompt::build_system_prompt_split_with_agents_md(
             skill_prompt.as_deref(),
             available_skills,
             self.session.is_canary,
@@ -165,6 +220,7 @@ impl Agent {
             self.agents_md_snapshot.clone(),
         );
 
+        self.append_startup_context(&mut split.static_part);
         split
     }
 

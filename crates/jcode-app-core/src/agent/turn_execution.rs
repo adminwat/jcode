@@ -596,6 +596,9 @@ impl Agent {
     /// `tool_definitions`, this does not pin the tool snapshot or consume the
     /// one-shot late-MCP-discovery check before the first real turn.
     pub(crate) async fn prewarm_provider(&self) {
+        if !self.startup_context_ready() {
+            return;
+        }
         self.provider.set_session_id(&self.session.id);
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
@@ -1365,6 +1368,7 @@ impl Agent {
         // Restore provider_session_id for Claude CLI session resume
         self.provider_session_id = session.provider_session_id.clone();
         let replaced_session = std::mem::replace(&mut self.session, session);
+        self.startup_context_source = "resume";
         drop(replaced_session);
         let swap_ms = assign_start.elapsed().as_millis() - close_ms;
         let lap = Instant::now();

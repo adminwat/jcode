@@ -983,6 +983,14 @@ pub struct HooksConfig {
     /// Fields: SOURCE ("create"/"resume").
     /// Env override: JCODE_HOOK_SESSION_START.
     pub session_start: Option<HookCommands>,
+    /// Synchronous prerequisite before the first provider request. Empty stdout
+    /// is valid; otherwise requires hookSpecificOutput with hookEventName
+    /// "startup_context" and additionalContext. Any failure blocks the request.
+    /// Env override: JCODE_HOOK_STARTUP_CONTEXT.
+    pub startup_context: Option<HookCommands>,
+    /// Per-command deadline, including stdin/stdout (default: 10000ms).
+    /// Env override: JCODE_HOOK_STARTUP_CONTEXT_TIMEOUT_MS.
+    pub startup_context_timeout_ms: u64,
     /// Runs when a session closes normally.
     /// Env override: JCODE_HOOK_SESSION_END.
     pub session_end: Option<HookCommands>,
@@ -1028,6 +1036,8 @@ impl Default for HooksConfig {
             turn_start: None,
             turn_end: None,
             session_start: None,
+            startup_context: None,
+            startup_context_timeout_ms: 10_000,
             session_end: None,
             pre_tool: None,
             post_tool: None,

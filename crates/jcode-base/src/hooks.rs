@@ -235,6 +235,7 @@ pub fn hook_commands(event: &str) -> Vec<String> {
         "turn_start" => hooks.turn_start.as_ref(),
         "turn_end" => hooks.turn_end.as_ref(),
         "session_start" => hooks.session_start.as_ref(),
+        "startup_context" => hooks.startup_context.as_ref(),
         "session_end" => hooks.session_end.as_ref(),
         "pre_tool" => hooks.pre_tool.as_ref(),
         "post_tool" => hooks.post_tool.as_ref(),
@@ -782,6 +783,60 @@ pub fn parse_prompt_route_effort(stdout: &str) -> Option<String> {
     json_str(specific, "reasoningEffort")
         .or_else(|| json_str(&value, "reasoningEffort"))
         .map(str::to_string)
+}
+
+/// Run startup prerequisites in order, failing closed before any provider request.
+pub async fn run_startup_context(event: &HookEvent, commands: &[String]) -> anyhow::Result<String> {
+    use anyhow::Context;
+    use tokio::io::AsyncWriteExt;
+
+    let timeout = std::time::Duration::from_millis(
+        crate::config::config()
+            .hooks
+            .startup_context_timeout_ms
+            .max(1),
+    );
+    let mut contexts = Vec::new();
+    for command in commands {
+        let process = build_hook_process(command, event).context("startup_context command")?;
+        let mut process = tokio::process::Command::from(process);
+        process
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let mut child = process.spawn().context("startup_context spawn")?;
+        let output = tokio::time::timeout(timeout, async {
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(payload_json(event).as_bytes()).await?;
+            }
+            child.wait_with_output().await
+        })
+        .await
+        .context("startup_context timeout")?
+        .context("startup_context process I/O")?;
+        anyhow::ensure!(
+            output.status.success(),
+            "startup_context exited {}",
+            output.status
+        );
+        let stdout = String::from_utf8(output.stdout).context("startup_context stdout UTF-8")?;
+        if stdout.trim().is_empty() {
+            continue;
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(&stdout).context("startup_context invalid JSON")?;
+        let envelope = &value["hookSpecificOutput"];
+        anyhow::ensure!(
+            envelope["hookEventName"].as_str() == Some("startup_context"),
+            "startup_context invalid hookEventName"
+        );
+        let context = envelope["additionalContext"]
+            .as_str()
+            .context("startup_context missing string additionalContext")?;
+        contexts.push(context.to_owned());
+    }
+    Ok(contexts.join("\n\n"))
 }
 
 /// Run the `prompt_route` hooks for a new user turn, in declaration order, and
