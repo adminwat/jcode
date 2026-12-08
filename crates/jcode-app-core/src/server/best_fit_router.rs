@@ -270,6 +270,16 @@ impl Policy {
         self.raw.pointer(ptr).and_then(Value::as_u64)
     }
 
+    /// How long the on-disk model picker catalog stays fresh before the TUI refreshes
+    /// every provider's discovery endpoint (`invariants/catalog/picker_refresh_ttl_s`).
+    /// None when the policy does not bound it: the caller then never auto-refreshes,
+    /// rather than inventing a cadence.
+    pub fn picker_refresh_ttl(&self) -> Option<Duration> {
+        self.num("/invariants/catalog/picker_refresh_ttl_s")
+            .filter(|s| *s > 0)
+            .map(Duration::from_secs)
+    }
+
     /// Spawn prompt -> tier.
     pub(crate) fn classify_spawn(&self, prompt: &str) -> &'static str {
         self.classify_spawn_detail(prompt).tier

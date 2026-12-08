@@ -328,6 +328,21 @@ impl Agent {
         self.provider_runtime_state.user_selected_after(generation)
     }
 
+    /// Has the operator picked a model in this session (picker, `--model`, SetModel)?
+    /// Generation 0 is the startup default; any user selection advances it.
+    pub(crate) fn user_selected_model(&self) -> bool {
+        self.provider_runtime_state.user_selected_after(0)
+    }
+
+    /// Policy-routed startup model: validated by the provider like a user pick,
+    /// recorded with the Startup source so a later user pick still wins.
+    pub(crate) fn set_model_from_startup_routing(&mut self, model: &str) -> Result<()> {
+        self.set_model_from_provider_state_event(
+            model,
+            crate::provider::ProviderModelSelectionSource::Startup,
+        )
+    }
+
     pub fn restore_reasoning_effort_from_session(&mut self) {
         if let Some(effort) = self.session.reasoning_effort.clone() {
             if let Err(e) = self.provider.set_reasoning_effort(&effort) {

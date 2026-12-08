@@ -4263,19 +4263,23 @@ mod tests;
 #[path = "inline_interactive/cloud_resume_tests.rs"]
 mod cloud_resume_tests;
 
-const MODELS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
-
 fn models_cache_path() -> Option<std::path::PathBuf> {
     crate::storage::jcode_dir()
         .ok()
         .map(|d| d.join("models-cache.json"))
 }
 
+/// Stale when the policy bounds picker freshness and the cache is older than that
+/// bound (or absent). No policy bound: never stale, so nothing refreshes on a
+/// cadence the policy did not set.
 fn models_cache_stale() -> bool {
+    let Some(ttl) = crate::server::picker_refresh_ttl() else {
+        return false;
+    };
     models_cache_path()
         .and_then(|p| std::fs::metadata(p).ok()?.modified().ok())
         .and_then(|t| t.elapsed().ok())
-        .is_none_or(|age| age > MODELS_CACHE_TTL)
+        .is_none_or(|age| age > ttl)
 }
 
 pub(super) fn read_models_cache() -> Vec<String> {

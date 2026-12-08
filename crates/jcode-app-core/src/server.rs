@@ -490,6 +490,12 @@ pub use self::reload_state::{
 use self::reload_state::{clear_reload_marker_if_stale_for_pid, publish_reload_socket_ready};
 
 pub use self::lifecycle::configure_temporary_server;
+
+/// The routing policy's bound on model-picker catalog freshness, read live from
+/// `routing-policy.json`. None: no policy, or the policy does not bound it.
+pub fn picker_refresh_ttl() -> Option<std::time::Duration> {
+    turn_failover::best_fit_router::Policy::load()?.picker_refresh_ttl()
+}
 #[cfg(unix)]
 pub use self::socket::spawn_server_notify;
 #[cfg(unix)]

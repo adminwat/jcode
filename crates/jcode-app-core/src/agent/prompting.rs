@@ -27,9 +27,22 @@ impl Agent {
         let mut event = crate::hooks::HookEvent::new("startup_context")
             .session_id(&self.session.id)
             .field("SOURCE", self.startup_context_source)
-            .field("MODEL", self.provider.model());
+            .field("MODEL", self.provider.model())
+            .field(
+                "AVAILABLE_EFFORTS",
+                self.provider.available_efforts().join(","),
+            );
+        // The live catalog, so the control plane can route a NEW session from the
+        // policy. `payload_json` drops this field first if the payload outgrows
+        // its limit; the hook then simply routes nothing.
+        if self.startup_context_source == "create"
+            && let Ok(routes) = serde_json::to_string(&self.provider.model_routes())
+        {
+            event = event.field("MODEL_ROUTES", routes);
+        }
         event.cwd = self.session.working_dir.clone();
-        let context = crate::hooks::run_startup_context(&event, &commands).await?;
+        let (context, routing) = crate::hooks::run_startup_context(&event, &commands).await?;
+        self.apply_startup_routing(routing);
         let previous = self
             .session
             .startup_context
@@ -44,6 +57,31 @@ impl Agent {
             return Err(error.context("startup_context persistence"));
         }
         Ok(())
+    }
+
+    /// Start a NEW session on the policy route, validated by the provider's own
+    /// catalog (`set_model` rejects an unknown id) and effort ladder. Never on
+    /// resume, never over a model the operator picked in-session, and never over
+    /// an explicit per-invocation pin (`--model` sets `JCODE_MODEL_PINNED`).
+    fn apply_startup_routing(&mut self, routing: crate::hooks::StartupRouting) {
+        if self.startup_context_source != "create"
+            || self.user_selected_model()
+            || std::env::var("JCODE_MODEL_PINNED").is_ok_and(|m| !m.trim().is_empty())
+        {
+            return;
+        }
+        if let Some(model) = routing.model.filter(|m| *m != self.provider.model()) {
+            match self.set_model_from_startup_routing(&model) {
+                Ok(()) => logging::info(&format!("startup routing: model -> {model}")),
+                Err(e) => logging::warn(&format!("startup routing: model {model} rejected: {e}")),
+            }
+        }
+        if let Some(effort) = routing.effort {
+            match self.set_validated_reasoning_effort(&effort) {
+                Ok(_) => logging::info(&format!("startup routing: effort -> {effort}")),
+                Err(e) => logging::warn(&format!("startup routing: effort rejected: {e}")),
+            }
+        }
     }
 
     fn append_startup_context(&self, prompt: &mut String) {

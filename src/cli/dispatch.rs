@@ -123,6 +123,15 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if let Some(tool_profile) = args.tool_profile.as_deref() {
         crate::env::set_var("JCODE_TOOL_PROFILE", tool_profile);
     }
+    if let Some(model) = args
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        // An explicit per-invocation pin: policy startup routing must not override it.
+        crate::env::set_var("JCODE_MODEL_PINNED", model);
+    }
     if let Some(tools) = args.tools.as_deref() {
         crate::env::set_var("JCODE_TOOLS", tools);
     }

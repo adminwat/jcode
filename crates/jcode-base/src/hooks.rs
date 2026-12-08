@@ -791,8 +791,21 @@ pub fn parse_prompt_route_effort(stdout: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Routing a `startup_context` hook may request for a NEW session, read from
+/// `hookSpecificOutput.startupRouting` (`model`, `effort`). The control plane
+/// derives it from the routing policy and the live catalog the event carried.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StartupRouting {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
 /// Run startup prerequisites in order, failing closed before any provider request.
-pub async fn run_startup_context(event: &HookEvent, commands: &[String]) -> anyhow::Result<String> {
+/// Returns the joined context and the last routing any hook requested.
+pub async fn run_startup_context(
+    event: &HookEvent,
+    commands: &[String],
+) -> anyhow::Result<(String, StartupRouting)> {
     use anyhow::Context;
     use tokio::io::AsyncWriteExt;
 
@@ -803,6 +816,7 @@ pub async fn run_startup_context(event: &HookEvent, commands: &[String]) -> anyh
             .max(1),
     );
     let mut contexts = Vec::new();
+    let mut routing = StartupRouting::default();
     for command in commands {
         let process = build_hook_process(command, event).context("startup_context command")?;
         let mut process = tokio::process::Command::from(process);
@@ -840,9 +854,24 @@ pub async fn run_startup_context(event: &HookEvent, commands: &[String]) -> anyh
         let context = envelope["additionalContext"]
             .as_str()
             .context("startup_context missing string additionalContext")?;
-        contexts.push(context.to_owned());
+        if !context.is_empty() {
+            contexts.push(context.to_owned());
+        }
+        if let Some(route) = envelope.get("startupRouting") {
+            let field = |k: &str| {
+                route[k]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            routing = StartupRouting {
+                model: field("model"),
+                effort: field("effort"),
+            };
+        }
     }
-    Ok(contexts.join("\n\n"))
+    Ok((contexts.join("\n\n"), routing))
 }
 
 /// Run the `prompt_route` hooks for a new user turn, in declaration order, and

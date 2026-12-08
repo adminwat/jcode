@@ -1130,3 +1130,36 @@ fn policy_path_prefers_an_explicit_override_and_can_be_switched_off() {
     }
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+fn picker_refresh_ttl_comes_from_the_policy_or_is_absent() {
+    let p = Policy::from_json(POLICY).unwrap();
+    // The checked-in fixture carries the bound; a policy without it bounds nothing (no invented cadence).
+    let bound = p.picker_refresh_ttl();
+    let mut raw: serde_json::Value = serde_json::from_str(POLICY).unwrap();
+    raw["invariants"]["catalog"]["picker_refresh_ttl_s"] = serde_json::json!(90);
+    let with = Policy::from_json(&raw.to_string()).unwrap();
+    assert_eq!(
+        with.picker_refresh_ttl(),
+        Some(std::time::Duration::from_secs(90))
+    );
+    raw["invariants"]["catalog"]["picker_refresh_ttl_s"] = serde_json::json!(0);
+    assert_eq!(
+        Policy::from_json(&raw.to_string())
+            .unwrap()
+            .picker_refresh_ttl(),
+        None,
+        "zero is not a cadence"
+    );
+    raw["invariants"]["catalog"]
+        .as_object_mut()
+        .unwrap()
+        .remove("picker_refresh_ttl_s");
+    assert_eq!(
+        Policy::from_json(&raw.to_string())
+            .unwrap()
+            .picker_refresh_ttl(),
+        None
+    );
+    let _ = bound;
+}

@@ -763,3 +763,56 @@ async fn prompt_route_hook_failures_apply_nothing() {
         "the timeout bounds the turn"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn startup_context_hook_returns_context_and_startup_routing() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    // The hook sees the live catalog and the effort ladder, and may answer with a route.
+    let hook = write_executable_script(
+        temp.path(),
+        "start.sh",
+        "#!/bin/sh\ncat >/dev/null\n\
+         case \"$JCODE_HOOK_MODEL_ROUTES\" in *\"m-oauth\"*) ;; *) exit 3 ;; esac\n\
+         [ \"$JCODE_HOOK_AVAILABLE_EFFORTS\" = \"low,medium\" ] || exit 4\n\
+         printf '{\"hookSpecificOutput\":{\"hookEventName\":\"startup_context\",\"additionalContext\":\"ledger\",\
+         \"startupRouting\":{\"model\":\"m-oauth\",\"effort\":\"medium\",\"tier\":\"deep_architecture\"}}}'\n",
+    );
+    let plain = write_executable_script(
+        temp.path(),
+        "plain.sh",
+        "#!/bin/sh\ncat >/dev/null\n\
+         printf '{\"hookSpecificOutput\":{\"hookEventName\":\"startup_context\",\"additionalContext\":\"\"}}'\n",
+    );
+    let event = HookEvent::new("startup_context")
+        .session_id("ses_start")
+        .field(
+            "MODEL_ROUTES",
+            "[{\"model\":\"m-oauth\",\"api_method\":\"codex-oauth\",\"available\":true}]",
+        )
+        .field("AVAILABLE_EFFORTS", "low,medium");
+    let (context, routing) = run_startup_context(&event, &[hook.to_string_lossy().into_owned()])
+        .await
+        .expect("hook ran");
+    assert_eq!(context, "ledger");
+    assert_eq!(routing.model.as_deref(), Some("m-oauth"));
+    assert_eq!(routing.effort.as_deref(), Some("medium"));
+    // No routing key: nothing routed, and an empty context adds no blank block.
+    let (context, routing) = run_startup_context(&event, &[plain.to_string_lossy().into_owned()])
+        .await
+        .expect("hook ran");
+    assert_eq!(context, "");
+    assert_eq!(routing, StartupRouting::default());
+    // Fail closed on a bad envelope, exactly as before.
+    let bad = write_executable_script(
+        temp.path(),
+        "bad.sh",
+        "#!/bin/sh\ncat >/dev/null\necho '{\"x\":1}'\n",
+    );
+    assert!(
+        run_startup_context(&event, &[bad.to_string_lossy().into_owned()])
+            .await
+            .is_err()
+    );
+}
