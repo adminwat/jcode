@@ -630,6 +630,15 @@ impl Config {
             }
         }
         hook_env_override(&mut self.hooks.prompt_route, "JCODE_HOOK_PROMPT_ROUTE");
+        hook_env_override(
+            &mut self.hooks.startup_context,
+            "JCODE_HOOK_STARTUP_CONTEXT",
+        );
+        if let Ok(v) = std::env::var("JCODE_HOOK_STARTUP_CONTEXT_TIMEOUT_MS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.hooks.startup_context_timeout_ms = parsed;
+        }
         if let Ok(v) = std::env::var("JCODE_HOOK_PROMPT_ROUTE_TIMEOUT_MS")
             && let Ok(parsed) = v.trim().parse::<u64>()
         {

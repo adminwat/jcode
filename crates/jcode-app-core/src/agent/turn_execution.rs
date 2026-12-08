@@ -272,12 +272,15 @@ impl Agent {
         if !continues_turn
             && !user_message.trim().is_empty()
             && let Some(effort) = self.apply_prompt_route_effort(&user_message, "chat").await
-        {
-            let _ = event_tx.send(ServerEvent::ReasoningEffortChanged {
+            && let Err(error) = event_tx.send(ServerEvent::ReasoningEffortChanged {
                 id: 0,
                 effort: Some(effort),
                 error: None,
-            });
+            })
+        {
+            crate::logging::warn(&format!(
+                "prompt_route: effort notification failed: {error}"
+            ));
         }
         // The per-turn reminder (swarm DM wake, mission continuation, ...) goes
         // into the transcript after the prompt, never into the system prompt.
@@ -510,39 +513,6 @@ impl Agent {
         }
     }
 
-    pub fn is_canary(&self) -> bool {
-        self.session.is_canary
-    }
-
-    pub fn is_debug(&self) -> bool {
-        self.session.is_debug
-    }
-
-    pub fn set_canary(&mut self, build_hash: &str) {
-        if !self.session.is_canary {
-            // Self-dev changes the tool surface, including hiding bundled docs.
-            self.unlock_tools();
-        }
-        self.session.set_canary(build_hash);
-        if let Err(err) = self.session.save() {
-            logging::error(&format!("Failed to persist canary session state: {}", err));
-        }
-    }
-
-    /// Set a persisted custom system prompt override (also used by ambient mode).
-    /// When set, this replaces the normal system prompt entirely.
-    pub fn set_system_prompt(&mut self, prompt: &str) {
-        self.session.system_prompt = Some(prompt.to_string());
-        self.persist_session_best_effort("system prompt override");
-    }
-
-    pub fn set_debug(&mut self, is_debug: bool) {
-        self.session.set_debug(is_debug);
-        if let Err(err) = self.session.save() {
-            logging::error(&format!("Failed to persist debug session state: {}", err));
-        }
-    }
-
     /// Enable or disable memory features for this session.
     pub fn set_memory_enabled(&mut self, enabled: bool) {
         self.memory_enabled = enabled;
@@ -590,22 +560,6 @@ impl Agent {
         tx: tokio::sync::mpsc::UnboundedSender<crate::tool::StdinInputRequest>,
     ) {
         self.stdin_request_tx = Some(tx);
-    }
-
-    /// Prepare the static provider prefix while a client is idle. Unlike
-    /// `tool_definitions`, this does not pin the tool snapshot or consume the
-    /// one-shot late-MCP-discovery check before the first real turn.
-    pub(crate) async fn prewarm_provider(&self) {
-        self.provider.set_session_id(&self.session.id);
-        if self.session.is_canary {
-            self.registry.register_selfdev_tools().await;
-        }
-        let tools = match &self.locked_tools {
-            Some(tools) => tools.clone(),
-            None => self.build_filtered_tool_definitions().await,
-        };
-        let prompt = self.build_system_prompt_split(None);
-        self.provider.prewarm(&tools, &prompt.static_part).await;
     }
 
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
@@ -760,7 +714,7 @@ impl Agent {
 
     /// Build the agent's tool definitions from the registry, applying the
     /// session's `allowed_tools`, `disabled_tools`, and self-dev filters.
-    async fn build_filtered_tool_definitions(&self) -> Vec<ToolDefinition> {
+    pub(super) async fn build_filtered_tool_definitions(&self) -> Vec<ToolDefinition> {
         self.build_filtered_tool_definitions_with(true).await
     }
 
@@ -1365,6 +1319,7 @@ impl Agent {
         // Restore provider_session_id for Claude CLI session resume
         self.provider_session_id = session.provider_session_id.clone();
         let replaced_session = std::mem::replace(&mut self.session, session);
+        self.startup_context_source = "resume";
         drop(replaced_session);
         let swap_ms = assign_start.elapsed().as_millis() - close_ms;
         let lap = Instant::now();

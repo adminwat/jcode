@@ -99,6 +99,14 @@ pub fn is_scheduled_task_message(message: &StoredMessage) -> bool {
         })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StoredStartupContext {
+    pub session_id: String,
+    pub cwd: Option<String>,
+    pub commands: Vec<String>,
+    pub context: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -113,6 +121,9 @@ pub struct Session {
     /// Full assembled system prompt replacement, including an intentionally empty prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    /// Full startup prerequisite output, independent of compacted messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_context: Option<StoredStartupContext>,
     /// Durable logical input turn identity for per-route usage deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_usage_turn_id: Option<String>,
@@ -228,6 +239,8 @@ struct SessionStartupStub {
     custom_title: Option<String>,
     #[serde(default)]
     system_prompt: Option<String>,
+    #[serde(default)]
+    startup_context: Option<StoredStartupContext>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -355,6 +368,7 @@ impl Session {
         let mut session = Self::create_with_id(stub.id, stub.parent_id, stub.title);
         session.custom_title = stub.custom_title;
         session.system_prompt = stub.system_prompt;
+        session.startup_context = stub.startup_context;
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
         session.compaction = stub.compaction;
@@ -395,6 +409,7 @@ impl Session {
         let mut session = Self::create_with_id(snapshot.id, snapshot.parent_id, snapshot.title);
         session.custom_title = snapshot.custom_title;
         session.system_prompt = snapshot.system_prompt;
+        session.startup_context = snapshot.startup_context;
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
         session.messages = snapshot.messages;
@@ -539,6 +554,7 @@ impl Session {
             title: self.title.clone(),
             custom_title: self.custom_title.clone(),
             system_prompt: self.system_prompt.clone(),
+            startup_context: self.startup_context.clone(),
             updated_at: self.updated_at,
             compaction: self.compaction.clone(),
             compaction_unchanged: false,
@@ -745,6 +761,7 @@ impl Session {
         self.title = meta.title;
         self.custom_title = meta.custom_title;
         self.system_prompt = meta.system_prompt;
+        self.startup_context = meta.startup_context;
         self.updated_at = meta.updated_at;
         if !meta.compaction_unchanged {
             self.compaction = meta.compaction;
@@ -795,6 +812,7 @@ impl Session {
             updated_at: now,
             messages: Vec::new(),
             system_prompt: None,
+            startup_context: None,
             model_usage_turn_id: None,
             compaction: None,
             provider_session_id: None,
@@ -855,6 +873,7 @@ impl Session {
             updated_at: now,
             messages: Vec::new(),
             system_prompt: None,
+            startup_context: None,
             model_usage_turn_id: None,
             compaction: None,
             provider_session_id: None,
@@ -938,29 +957,6 @@ impl Session {
             (!title.is_empty()).then(|| title.to_string())
         });
         self.updated_at = Utc::now();
-    }
-
-    /// Get the title users should see for this session: custom rename first,
-    /// then the generated/imported title, if one exists.
-    pub fn display_title(&self) -> Option<&str> {
-        fn non_empty_trimmed(title: Option<&str>) -> Option<&str> {
-            title.map(str::trim).filter(|title| !title.is_empty())
-        }
-
-        non_empty_trimmed(self.custom_title.as_deref())
-            .or_else(|| {
-                // Bookmarks labelled before labels doubled as titles.
-                self.saved
-                    .then(|| non_empty_trimmed(self.save_label.as_deref()))
-                    .flatten()
-            })
-            .or_else(|| non_empty_trimmed(self.title.as_deref()))
-    }
-
-    /// Get a visible label for title-oriented surfaces, falling back to the
-    /// memorable session name when there is no generated or custom title.
-    pub fn display_title_or_name(&self) -> &str {
-        self.display_title().unwrap_or_else(|| self.display_name())
     }
 
     /// Record an environment snapshot for post-mortem debugging
@@ -1763,6 +1759,8 @@ struct RemoteStartupSessionSnapshot {
     custom_title: Option<String>,
     #[serde(default)]
     system_prompt: Option<String>,
+    #[serde(default)]
+    startup_context: Option<StoredStartupContext>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     #[serde(default, deserialize_with = "parallel_messages::deserialize")]

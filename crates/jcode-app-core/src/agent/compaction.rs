@@ -53,6 +53,12 @@ impl Agent {
     }
 
     pub fn request_manual_compaction(&mut self) -> (String, bool) {
+        if !self.startup_context_ready() {
+            return (
+                "Startup context must be loaded before compaction.".to_string(),
+                false,
+            );
+        }
         if !self.provider.supports_compaction() {
             return (
                 "Manual compaction is not available for this provider.".to_string(),

@@ -1,7 +1,6 @@
 use super::response_recovery::MalformedToolCallInfo;
-use super::*;
-
 use super::streaming::StreamUsageRecorder;
+use super::*;
 
 #[path = "tool_handoff.rs"]
 mod tool_handoff;
@@ -22,6 +21,7 @@ impl Agent {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.ensure_session_lease()?;
+        self.ensure_startup_context().await?;
         self.set_log_context();
         let usage_turn_id = self.model_usage_turn_id();
         // Mark this session as actively streaming for presence UIs (e.g. the

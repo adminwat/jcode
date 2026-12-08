@@ -4,6 +4,8 @@
 mod cache_monitor_tests;
 mod compaction;
 mod conversation_reset;
+#[cfg(test)]
+mod effort_route_tests;
 mod environment;
 mod harness_glue;
 mod idle_hibernation;
@@ -20,8 +22,6 @@ mod status;
 mod streaming;
 #[cfg(test)]
 mod swarm_reminder_tests;
-#[cfg(test)]
-mod effort_route_tests;
 mod tools;
 mod turn_execution;
 mod turn_loops;
@@ -273,6 +273,7 @@ pub struct Agent {
     registry: Registry,
     skills: Arc<SkillRegistry>,
     session: Session,
+    startup_context_source: &'static str,
     active_skill: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
@@ -468,6 +469,7 @@ impl Agent {
             registry,
             skills,
             session,
+            startup_context_source: "create",
             active_skill: None,
             allowed_tools,
             disabled_tools,
@@ -673,6 +675,7 @@ impl Agent {
             tool_selection.allowed_tools,
             tool_selection.disabled_tools,
         );
+        agent.startup_context_source = "resume";
         // begin_concurrency_tracking below writes the presence markers.
         agent.session.mark_active_unregistered();
         if agent.session.provider_key.is_none() {
@@ -1200,24 +1203,6 @@ impl Agent {
             .map(std::path::Path::new)
             .and_then(jcode_selfdev_types::desktop_repo_root)
             .is_some()
-    }
-
-    pub(crate) fn set_working_dir_for_pending_context(&mut self, working_dir: Option<String>) {
-        if working_dir.is_some() {
-            if self.session.original_working_dir.is_none()
-                && self.session.working_dir != working_dir
-                && self
-                    .session
-                    .messages
-                    .iter()
-                    .any(|message| message.role == Role::User)
-            {
-                self.session.original_working_dir = self.session.working_dir.clone();
-            }
-            self.session.working_dir = working_dir;
-            self.unlock_tools();
-            self.session.refresh_initial_session_context_message();
-        }
     }
 
     /// Mark this agent session as closed and persist it.

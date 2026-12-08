@@ -7,7 +7,6 @@ use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_pri
 mod provider_prewarm;
 
 impl Agent {
-    /// Run turns until no more tool calls
     /// Maximum number of context-limit compaction retries before giving up.
     pub(super) const MAX_CONTEXT_LIMIT_RETRIES: u32 = 5;
     pub(super) const MAX_INCOMPLETE_CONTINUATION_ATTEMPTS: u32 = 3;
@@ -46,6 +45,7 @@ impl Agent {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.ensure_session_lease()?;
+        self.ensure_startup_context().await?;
         self.set_log_context();
         let usage_turn_id = self.model_usage_turn_id();
         crate::session_metrics::record_turn(&self.session.id);
