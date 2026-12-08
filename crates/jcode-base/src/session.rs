@@ -959,29 +959,6 @@ impl Session {
         self.updated_at = Utc::now();
     }
 
-    /// Get the title users should see for this session: custom rename first,
-    /// then the generated/imported title, if one exists.
-    pub fn display_title(&self) -> Option<&str> {
-        fn non_empty_trimmed(title: Option<&str>) -> Option<&str> {
-            title.map(str::trim).filter(|title| !title.is_empty())
-        }
-
-        non_empty_trimmed(self.custom_title.as_deref())
-            .or_else(|| {
-                // Bookmarks labelled before labels doubled as titles.
-                self.saved
-                    .then(|| non_empty_trimmed(self.save_label.as_deref()))
-                    .flatten()
-            })
-            .or_else(|| non_empty_trimmed(self.title.as_deref()))
-    }
-
-    /// Get a visible label for title-oriented surfaces, falling back to the
-    /// memorable session name when there is no generated or custom title.
-    pub fn display_title_or_name(&self) -> &str {
-        self.display_title().unwrap_or_else(|| self.display_name())
-    }
-
     /// Record an environment snapshot for post-mortem debugging
     pub fn record_env_snapshot(&mut self, snapshot: EnvSnapshot) {
         self.memory_profile_cache.env_snapshots_count += 1;

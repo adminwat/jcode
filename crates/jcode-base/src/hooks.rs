@@ -778,7 +778,13 @@ pub fn parse_prompt_route_effort(stdout: &str) -> Option<String> {
     if !trimmed.starts_with('{') {
         return None;
     }
-    let value: Value = serde_json::from_str(trimmed).ok()?;
+    let value: Value = match serde_json::from_str(trimmed) {
+        Ok(value) => value,
+        Err(error) => {
+            crate::logging::warn(&format!("prompt_route: invalid hook JSON: {error}"));
+            return None;
+        }
+    };
     let specific = value.get("hookSpecificOutput").unwrap_or(&Value::Null);
     json_str(specific, "reasoningEffort")
         .or_else(|| json_str(&value, "reasoningEffort"))
@@ -879,7 +885,9 @@ pub async fn run_prompt_route(event: &HookEvent, prompt: &str) -> Option<String>
         let output = tokio::time::timeout(timeout, async {
             if let Some(mut stdin) = child.stdin.take() {
                 use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(prompt.as_bytes()).await;
+                if let Err(error) = stdin.write_all(prompt.as_bytes()).await {
+                    crate::logging::warn(&format!("prompt_route: stdin write failed: {error}"));
+                }
             }
             child.wait_with_output().await
         })

@@ -48,11 +48,11 @@ impl Agent {
 
     fn append_startup_context(&self, prompt: &mut String) {
         let commands = crate::hooks::hook_commands("startup_context");
-        if let Some(cached) = self.cached_startup_context(&commands) {
-            if !cached.context.is_empty() {
-                prompt.push_str("\n\n");
-                prompt.push_str(&cached.context);
-            }
+        if let Some(cached) = self.cached_startup_context(&commands)
+            && !cached.context.is_empty()
+        {
+            prompt.push_str("\n\n");
+            prompt.push_str(&cached.context);
         }
     }
 

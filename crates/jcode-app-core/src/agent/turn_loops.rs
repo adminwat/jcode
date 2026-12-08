@@ -7,7 +7,6 @@ use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_pri
 mod provider_prewarm;
 
 impl Agent {
-    /// Run turns until no more tool calls
     /// Maximum number of context-limit compaction retries before giving up.
     pub(super) const MAX_CONTEXT_LIMIT_RETRIES: u32 = 5;
     pub(super) const MAX_INCOMPLETE_CONTINUATION_ATTEMPTS: u32 = 3;

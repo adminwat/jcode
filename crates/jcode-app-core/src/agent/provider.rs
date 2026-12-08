@@ -401,7 +401,7 @@ impl Agent {
             .session_id(self.session.id.clone())
             .field("MODEL", self.provider_model())
             .field("SOURCE", source.to_string())
-            .field("CURRENT_EFFORT", current.clone().unwrap_or_default())
+            .field("CURRENT_EFFORT", current.as_deref().unwrap_or(""))
             .field(
                 "AVAILABLE_EFFORTS",
                 self.provider.available_efforts().join(","),
@@ -417,8 +417,8 @@ impl Agent {
             Ok(applied) => {
                 crate::logging::info(&format!(
                     "prompt_route: reasoning effort {} -> {}",
-                    current.unwrap_or_default(),
-                    applied.clone().unwrap_or_default()
+                    current.as_deref().unwrap_or(""),
+                    applied.as_deref().unwrap_or("")
                 ));
                 applied
             }
@@ -444,7 +444,7 @@ impl Agent {
         match self.set_reasoning_effort(&next) {
             Ok(_) => crate::logging::info(&format!(
                 "routing-policy: effort escalated {} -> {next} for this turn's phase",
-                current.unwrap_or_default()
+                current.as_deref().unwrap_or("")
             )),
             Err(e) => crate::logging::warn(&format!(
                 "routing-policy: effort escalation to {next} failed: {e}"

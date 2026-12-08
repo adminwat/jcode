@@ -690,16 +690,21 @@ pub(super) async fn handle_debug_client(
                                             if let (Some(target), Ok(output)) =
                                                 (effort_target, result.as_ref())
                                             {
-                                                let effort =
-                                                    serde_json::from_str::<serde_json::Value>(
-                                                        output,
-                                                    )
-                                                    .ok()
-                                                    .and_then(|v| {
-                                                        v["reasoning_effort"]
-                                                            .as_str()
-                                                            .map(str::to_string)
-                                                    });
+                                                let effort = match serde_json::from_str::<
+                                                    serde_json::Value,
+                                                >(
+                                                    output
+                                                ) {
+                                                    Ok(value) => value["reasoning_effort"]
+                                                        .as_str()
+                                                        .map(str::to_string),
+                                                    Err(error) => {
+                                                        crate::logging::warn(&format!(
+                                                            "debug: invalid reasoning effort response: {error}"
+                                                        ));
+                                                        None
+                                                    }
+                                                };
                                                 fanout_session_event(
                                                     &swarm_members,
                                                     &target,
