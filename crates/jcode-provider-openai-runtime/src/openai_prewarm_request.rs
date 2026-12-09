@@ -60,7 +60,11 @@ impl OpenAIProvider {
         drop(credentials);
         // Match the foreground persistent request exactly, or adoption would always miss.
         if let Some(ceiling) = transport_policy.and_then(|p| p.ceiling("persistent")) {
-            self.apply_transport_ceiling(&mut request, ceiling);
+            crate::transport_state::apply_transport_ceiling(
+                &mut request,
+                ceiling,
+                self.context_window(),
+            );
         }
         if matches!(mode, OpenAITransportMode::Auto)
             && websocket_cooldown_remaining(

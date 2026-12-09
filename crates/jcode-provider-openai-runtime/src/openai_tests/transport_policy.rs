@@ -174,19 +174,18 @@ async fn complete_text(provider: &OpenAIProvider, prompt: &str) -> String {
     text
 }
 
-async fn auto_provider() -> OpenAIProvider {
+async fn auto_provider() -> (OpenAIProvider, String) {
     let provider = OpenAIProvider::new(prewarm_test_credentials());
     *provider.credentials.write().await = prewarm_test_credentials();
     *provider.model.write().await = "transport-fixture-model".into();
     provider.set_transport("auto").unwrap();
+    // Key on the model the request will carry: a catalog cached by an earlier test in the same
+    // process may substitute an available model for the fixture name.
+    let model = provider.model_id().await;
     // Isolate from cooldown state left by other tests sharing the process-wide maps.
-    clear_websocket_cooldown(&provider.websocket_cooldowns, "transport-fixture-model").await;
-    provider
-        .websocket_failure_streaks
-        .write()
-        .await
-        .remove("transport-fixture-model");
-    provider
+    clear_websocket_cooldown(&provider.websocket_cooldowns, &model).await;
+    provider.websocket_failure_streaks.write().await.remove(&model);
+    (provider, model)
 }
 
 #[tokio::test]
@@ -202,11 +201,11 @@ async fn transport_policy_degrades_cools_down_and_promotes_back_to_persistent() 
     let refuse = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
     let server = spawn_dual_server(listener, Arc::clone(&refuse), Arc::clone(&seen));
-    let provider = auto_provider().await;
+    let (provider, model) = auto_provider().await;
 
     // Turn 1: handshake refused -> stateless fallback, policy-bounded cooldown.
     assert_eq!(complete_text(&provider, "turn one").await, "https");
-    let remaining = websocket_cooldown_remaining(&provider.websocket_cooldowns, "transport-fixture-model")
+    let remaining = websocket_cooldown_remaining(&provider.websocket_cooldowns, &model)
         .await
         .expect("degraded model is cooling down");
     assert!(
@@ -229,7 +228,7 @@ async fn transport_policy_degrades_cools_down_and_promotes_back_to_persistent() 
 
     // Cooldown expires and the endpoint recovers: the next turn probes and re-promotes.
     refuse.store(false, std::sync::atomic::Ordering::SeqCst);
-    set_websocket_cooldown_for(&provider.websocket_cooldowns, "transport-fixture-model", Duration::ZERO).await;
+    set_websocket_cooldown_for(&provider.websocket_cooldowns, &model, Duration::ZERO).await;
     assert_eq!(complete_text(&provider, "turn three").await, "ws");
     assert_eq!(home.events(), ["degraded", "cooldown", "promoted"]);
     let promoted = home.ledger().pop().unwrap();
@@ -240,7 +239,7 @@ async fn transport_policy_degrades_cools_down_and_promotes_back_to_persistent() 
             .websocket_failure_streaks
             .read()
             .await
-            .get("transport-fixture-model")
+            .get(&model)
             .is_none(),
         "promotion clears the streak"
     );
@@ -264,7 +263,7 @@ async fn transport_policy_missing_fails_closed_to_stateless_without_probing() {
     let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
     let server = spawn_dual_server(listener, refuse, Arc::clone(&seen));
-    let provider = auto_provider().await;
+    let (provider, model) = auto_provider().await;
 
     assert_eq!(complete_text(&provider, "no policy").await, "https");
     assert_eq!(
@@ -282,7 +281,7 @@ async fn transport_policy_missing_fails_closed_to_stateless_without_probing() {
     );
     // A missing policy is not a degradation: no cooldown is invented.
     assert!(
-        websocket_cooldown_remaining(&provider.websocket_cooldowns, "transport-fixture-model")
+        websocket_cooldown_remaining(&provider.websocket_cooldowns, &model)
             .await
             .is_none()
     );
@@ -308,11 +307,11 @@ async fn transport_ceiling_changes_only_context_management_never_the_cached_pref
     let refuse = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let seen = Arc::new(std::sync::Mutex::new(Seen::default()));
     let server = spawn_dual_server(listener, Arc::clone(&refuse), Arc::clone(&seen));
-    let provider = auto_provider().await;
+    let (provider, model) = auto_provider().await;
 
     assert_eq!(complete_text(&provider, "same prompt").await, "https");
     refuse.store(false, std::sync::atomic::Ordering::SeqCst);
-    set_websocket_cooldown_for(&provider.websocket_cooldowns, "transport-fixture-model", Duration::ZERO).await;
+    set_websocket_cooldown_for(&provider.websocket_cooldowns, &model, Duration::ZERO).await;
     assert_eq!(complete_text(&provider, "same prompt").await, "ws");
 
     let seen = seen.lock().unwrap();

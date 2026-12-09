@@ -1230,21 +1230,6 @@ impl OpenAIProvider {
         )
     }
 
-    /// Replace the server-side compaction threshold with the transport policy's ceiling for
-    /// the transport this request targets. Only the `context_management` field changes: the
-    /// instructions, tools and input (the cached prompt prefix) are untouched. No-op when native
-    /// compaction is off for this request.
-    pub(crate) fn apply_transport_ceiling(&self, request: &mut Value, ceiling: usize) {
-        if let Some(entry) = request
-            .get_mut("context_management")
-            .and_then(Value::as_array_mut)
-            .and_then(|items| items.first_mut())
-        {
-            entry["compact_threshold"] =
-                serde_json::json!(ceiling.max(1000).min(self.context_window().max(1000)));
-        }
-    }
-
     fn parse_max_output_tokens(raw: Option<&str>) -> Option<u32> {
         let raw = match raw {
             Some(value) => value.trim(),

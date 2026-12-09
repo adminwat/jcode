@@ -30,7 +30,13 @@ fn first_existing(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathB
 }
 
 fn policy_from_ancestors() -> Option<PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(e) => {
+            crate::logging::warn(&format!("routing-policy: no current dir to search: {e}"));
+            return None;
+        }
+    };
     cwd.ancestors()
         .map(|dir| dir.join(policy_file_name()))
         .find(|p| p.is_file())
@@ -50,15 +56,14 @@ fn policy_from_search_roots() -> Option<PathBuf> {
     // No roots configured: scan the immediate children of the home workspace parents. The parents
     // themselves are read from the environment, so no directory name is compiled in.
     let home = dirs::home_dir()?;
-    let parents = std::env::var("JCODE_WORKSPACE_PARENTS").unwrap_or_default();
-    let parents: Vec<PathBuf> = if parents.trim().is_empty() {
-        vec![home.clone()]
-    } else {
-        parents
+    // Unset or blank means the home directory itself is the only workspace parent.
+    let parents: Vec<PathBuf> = match std::env::var("JCODE_WORKSPACE_PARENTS") {
+        Ok(p) if !p.trim().is_empty() => p
             .split(':')
             .filter(|d| !d.trim().is_empty())
             .map(|d| home.join(d))
-            .collect()
+            .collect(),
+        _ => vec![home.clone()],
     };
     for parent in parents {
         let direct = parent.join(name);
@@ -99,7 +104,17 @@ pub fn policy_path() -> Option<PathBuf> {
 /// Parsed policy document, re-read on each call: the file is small and edits must apply
 /// without a restart.
 pub fn load_raw() -> Option<Value> {
-    let text = std::fs::read_to_string(policy_path()?).ok()?;
+    let path = policy_path()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            crate::logging::warn(&format!(
+                "routing-policy {} unreadable: {e}",
+                path.display()
+            ));
+            return None;
+        }
+    };
     match serde_json::from_str(&text) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -116,7 +131,10 @@ pub fn telemetry(hook: &str, event: Value) {
         return;
     };
     let logs = home.join("logs");
-    let _ = std::fs::create_dir_all(&logs);
+    if let Err(e) = std::fs::create_dir_all(&logs) {
+        crate::logging::warn(&format!("{hook} telemetry dir unavailable: {e}"));
+        return;
+    }
     let mut row = serde_json::json!({
         "ts": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "hook": hook,
@@ -220,102 +238,5 @@ impl TransportPolicy {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn block() -> Value {
-        serde_json::json!({"invariants": {"transport": {
-            "cooldown_base_s": 30, "cooldown_max_s": 600, "jitter_fraction": 0.2,
-            "context_ceiling_tokens": {"persistent": 120000, "stateless": 120000}
-        }}})
-    }
-
-    #[test]
-    fn parses_the_complete_block() {
-        let p = TransportPolicy::from_policy(&block()).unwrap();
-        assert_eq!(p.cooldown_base, Duration::from_secs(30));
-        assert_eq!(p.cooldown_max, Duration::from_secs(600));
-        assert_eq!(p.ceiling("persistent"), Some(120000));
-        assert_eq!(p.ceiling("stateless"), Some(120000));
-    }
-
-    type Mutation = (&'static str, fn(&mut Value));
-
-    #[test]
-    fn every_missing_or_invalid_key_fails_closed() {
-        let cases: [Mutation; 8] = [
-            ("block", |v| {
-                v["invariants"].as_object_mut().unwrap().remove("transport");
-            }),
-            ("base", |v| {
-                v["invariants"]["transport"]["cooldown_base_s"] = 0.into();
-            }),
-            ("max", |v| {
-                v["invariants"]["transport"]["cooldown_max_s"] = Value::Null;
-            }),
-            ("max<base", |v| {
-                v["invariants"]["transport"]["cooldown_max_s"] = 10.into();
-            }),
-            ("jitter", |v| {
-                v["invariants"]["transport"]["jitter_fraction"] = 1.5.into();
-            }),
-            ("ceilings", |v| {
-                v["invariants"]["transport"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("context_ceiling_tokens");
-            }),
-            ("stateless", |v| {
-                v["invariants"]["transport"]["context_ceiling_tokens"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("stateless");
-            }),
-            ("tiny", |v| {
-                v["invariants"]["transport"]["context_ceiling_tokens"]["persistent"] = 5.into();
-            }),
-        ];
-        for (name, mutate) in cases {
-            let mut v = block();
-            mutate(&mut v);
-            assert!(
-                TransportPolicy::from_policy(&v).is_err(),
-                "{name} must fail closed"
-            );
-        }
-    }
-
-    #[test]
-    fn cooldown_doubles_caps_and_jitter_only_shortens() {
-        let p = TransportPolicy::from_policy(&block()).unwrap();
-        assert_eq!(p.cooldown_for_streak(1, 0.0), Duration::from_secs(30));
-        assert_eq!(p.cooldown_for_streak(2, 0.0), Duration::from_secs(60));
-        assert_eq!(p.cooldown_for_streak(32, 0.0), Duration::from_secs(600));
-        // Full jitter removes exactly jitter_fraction, never more, never lengthens.
-        assert_eq!(p.cooldown_for_streak(1, 1.0), Duration::from_secs(24));
-        for i in 0..=10 {
-            let d = p.cooldown_for_streak(3, i as f64 / 10.0);
-            assert!(
-                d <= Duration::from_secs(120) && d >= Duration::from_secs(96),
-                "{d:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn telemetry_follows_jcode_home() {
-        let _lock = crate::storage::lock_test_env();
-        let tmp = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", tmp.path());
-        telemetry("transport", serde_json::json!({"event": "promoted"}));
-        match prev {
-            Some(v) => crate::env::set_var("JCODE_HOME", v),
-            None => crate::env::remove_var("JCODE_HOME"),
-        }
-        let rows = std::fs::read_to_string(tmp.path().join("logs/hook-telemetry.jsonl")).unwrap();
-        let row: Value = serde_json::from_str(rows.trim()).unwrap();
-        assert_eq!(row["hook"], "transport");
-        assert_eq!(row["event"], "promoted");
-    }
-}
+#[path = "routing_policy_tests.rs"]
+mod tests;

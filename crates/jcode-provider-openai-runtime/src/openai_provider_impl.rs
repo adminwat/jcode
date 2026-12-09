@@ -180,7 +180,7 @@ impl Provider for OpenAIProvider {
             }
         }
         let input_item_count = input.len();
-        let mut request = self.response_request(&input, tools, system).await;
+        let request = self.response_request(&input, tools, system).await;
         let model_id = openai_request_model(&request);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
@@ -193,39 +193,8 @@ impl Provider for OpenAIProvider {
             .try_read()
             .map(|g| *g)
             .unwrap_or(OpenAITransportMode::HTTPS);
-        let use_websocket_transport = match transport_mode_snapshot {
-            OpenAITransportMode::HTTPS => false,
-            OpenAITransportMode::WebSocket => true,
-            OpenAITransportMode::Auto => Self::should_prefer_websocket(&model_id),
-        };
-        // Auto mode is bounded by the routing policy's transport block. Without it, auto fails
-        // closed to the stateless transport for this request (reason written to the ledger).
-        let transport_policy = if use_websocket_transport
-            && matches!(transport_mode_snapshot, OpenAITransportMode::Auto)
-        {
-            crate::transport_state::resolve(&model_id).ok()
-        } else {
-            None
-        };
-        let use_websocket_transport = use_websocket_transport
-            && (transport_policy.is_some()
-                || !matches!(transport_mode_snapshot, OpenAITransportMode::Auto));
-        // Per-transport server-side compaction ceilings from the policy. The persistent request
-        // and the stateless (HTTPS) request differ only in `context_management`, never in the
-        // cached prefix.
-        let mut stateless_request = None;
-        if let Some(policy) = transport_policy.as_ref() {
-            if let Some(ceiling) = policy.ceiling("persistent") {
-                self.apply_transport_ceiling(&mut request, ceiling);
-            }
-            if let Some(ceiling) = policy.ceiling("stateless") {
-                let mut r = request.clone();
-                self.apply_transport_ceiling(&mut r, ceiling);
-                stateless_request = Some(r);
-            }
-        }
-        let request = request;
-        let stateless_request = stateless_request.unwrap_or_else(|| request.clone());
+        let (transport_policy, use_websocket_transport, request, stateless_request) =
+            crate::transport_state::plan(self, &model_id, transport_mode_snapshot, request);
         if use_websocket_transport {
             let warmed = self
                 .prewarm
@@ -431,7 +400,6 @@ impl Provider for OpenAIProvider {
                                 &websocket_cooldowns,
                                 &websocket_failure_streaks,
                                 &model_for_transport,
-                                "websocket/persistent-reuse",
                             )
                             .await;
                             return;
@@ -530,7 +498,6 @@ impl Provider for OpenAIProvider {
                             OpenAITransportMode::WebSocket => OpenAITransport::WebSocket,
                             OpenAITransportMode::Auto => {
                                 if !use_websocket_transport {
-                                    // Not preferred, or fail-closed: no usable transport policy.
                                     OpenAITransport::HTTPS
                                 } else if let Some(remaining) = websocket_cooldown_remaining(
                                     &websocket_cooldowns,
@@ -675,7 +642,6 @@ impl Provider for OpenAIProvider {
                                     &websocket_cooldowns,
                                     &websocket_failure_streaks,
                                     &model_for_transport,
-                                    "websocket/persistent-fresh",
                                 )
                                 .await;
                             }
