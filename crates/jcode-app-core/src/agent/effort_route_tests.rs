@@ -4,18 +4,20 @@ use std::sync::Mutex as StdMutex;
 
 /// A provider with a real effort ladder and the same "reject what is not on
 /// it" behavior the production providers have.
-struct LadderProvider {
+pub(super) struct LadderProvider {
     ladder: Vec<&'static str>,
     effort: StdMutex<Option<String>>,
+    model: StdMutex<String>,
     /// Effort each `complete` call was made with, in order.
     requests: Arc<StdMutex<Vec<Option<String>>>>,
 }
 
 impl LadderProvider {
-    fn new(ladder: Vec<&'static str>, effort: Option<&str>) -> Self {
+    pub(super) fn new(ladder: Vec<&'static str>, effort: Option<&str>) -> Self {
         Self {
             ladder,
             effort: StdMutex::new(effort.map(str::to_string)),
+            model: StdMutex::new("ladder-model".into()),
             requests: Arc::new(StdMutex::new(Vec::new())),
         }
     }
@@ -40,7 +42,11 @@ impl Provider for LadderProvider {
         "ladder"
     }
     fn model(&self) -> String {
-        "ladder-model".into()
+        self.model.lock().unwrap().clone()
+    }
+    fn set_model(&self, model: &str) -> Result<()> {
+        *self.model.lock().unwrap() = model.to_string();
+        Ok(())
     }
     fn reasoning_effort(&self) -> Option<String> {
         self.effort.lock().unwrap().clone()
@@ -57,12 +63,13 @@ impl Provider for LadderProvider {
         Arc::new(Self {
             ladder: self.ladder.clone(),
             effort: StdMutex::new(self.reasoning_effort()),
+            model: StdMutex::new(self.model()),
             requests: Arc::clone(&self.requests),
         })
     }
 }
 
-async fn agent_with(provider: Arc<LadderProvider>) -> Agent {
+pub(super) async fn agent_with(provider: Arc<LadderProvider>) -> Agent {
     let provider: Arc<dyn Provider> = provider;
     let registry = Registry::new(provider.clone()).await;
     Agent::new(provider, registry)

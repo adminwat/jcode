@@ -64,18 +64,22 @@ impl Agent {
     /// resume, never over a model the operator picked in-session, and never over
     /// an explicit per-invocation pin (`--model` sets `JCODE_MODEL_PINNED`).
     fn apply_startup_routing(&mut self, routing: crate::hooks::StartupRouting) {
-        if self.startup_context_source != "create"
-            || self.user_selected_model()
-            || std::env::var("JCODE_MODEL_PINNED").is_ok_and(|m| !m.trim().is_empty())
-        {
+        if self.startup_context_source != "create" {
             return;
         }
-        if let Some(model) = routing.model.filter(|m| *m != self.provider.model()) {
-            match self.set_model_from_startup_routing(&model) {
-                Ok(()) => logging::info(&format!("startup routing: model -> {model}")),
-                Err(e) => logging::warn(&format!("startup routing: model {model} rejected: {e}")),
+
+        let model_pinned = self.user_selected_model()
+            || std::env::var("JCODE_MODEL_PINNED").is_ok_and(|m| !m.trim().is_empty());
+
+        if !model_pinned {
+            if let Some(model) = routing.model.filter(|m| *m != self.provider.model()) {
+                match self.set_model_from_startup_routing(&model) {
+                    Ok(()) => logging::info(&format!("startup routing: model -> {model}")),
+                    Err(e) => logging::warn(&format!("startup routing: model {model} rejected: {e}")),
+                }
             }
         }
+
         if let Some(effort) = routing.effort {
             match self.set_validated_reasoning_effort(&effort) {
                 Ok(_) => logging::info(&format!("startup routing: effort -> {effort}")),
@@ -270,5 +274,46 @@ impl Agent {
         _memory_event_tx: Option<crate::memory::MemoryEventSink>,
     ) -> Option<crate::memory::PendingMemory> {
         self.build_memory_prompt_nonblocking_shared(messages.to_vec().into(), _memory_event_tx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agent::effort_route_tests::{LadderProvider, agent_with};
+    use crate::provider::Provider;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn startup_routing_applies_effort_without_overriding_user_pin() {
+        let provider = Arc::new(LadderProvider::new(vec!["low", "high"], Some("low")));
+        let mut agent = agent_with(provider.clone()).await;
+        agent.startup_context_source = "create".into();
+        agent.provider_runtime_state.apply(
+            crate::provider::ProviderStateEvent::selected_model(
+                crate::provider::ProviderModelSelectionSource::User,
+                provider.model(),
+            ),
+        );
+        let generation = agent.provider_model_selection_generation();
+        assert!(agent.user_selected_model());
+        agent.apply_startup_routing(crate::hooks::StartupRouting {
+            model: Some("policy-model".into()),
+            effort: Some("high".into()),
+        });
+        assert_eq!(agent.provider.model(), "ladder-model");
+        assert_eq!(agent.provider_model_selection_generation(), generation);
+        assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn startup_routing_preserves_resumed_session_effort() {
+        let provider = Arc::new(LadderProvider::new(vec!["low", "high"], Some("low")));
+        let mut agent = agent_with(provider).await;
+        agent.startup_context_source = "resume".into();
+        agent.apply_startup_routing(crate::hooks::StartupRouting {
+            model: None,
+            effort: Some("high".into()),
+        });
+        assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("low"));
     }
 }
