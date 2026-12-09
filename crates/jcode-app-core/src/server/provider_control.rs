@@ -55,6 +55,7 @@ fn available_models_snapshot_into_event(snapshot: ModelCatalogSnapshot) -> Serve
         provider_model: snapshot.provider_model,
         available_models: snapshot.available_models,
         available_model_routes: snapshot.model_routes,
+        picker_policy: snapshot.picker_policy,
     }
 }
 
@@ -66,6 +67,8 @@ async fn available_models_snapshot(agent: &Arc<Mutex<Agent>>) -> ModelCatalogSna
 fn available_models_snapshot_from_provider(provider: &Arc<dyn Provider>) -> ModelCatalogSnapshot {
     let mut snapshot = ModelCatalogSnapshot::from_provider(provider.as_ref());
     crate::model_usage::enrich_routes(&mut snapshot.model_routes);
+    snapshot.picker_policy =
+        super::model_refresh::picker_startup_priority(&snapshot.model_routes).ok();
     snapshot
 }
 

@@ -108,17 +108,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     // users; anyone re-enabling it afterwards keeps their choice.
     crate::config::Config::migrate_idle_animation_off_once();
 
-    if let Some(profile_name) = args
-        .provider_profile
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        provider_catalog::apply_named_provider_profile_env(profile_name)?;
-        crate::env::set_var("JCODE_PROVIDER_PROFILE_NAME", profile_name);
-        crate::env::set_var("JCODE_PROVIDER_PROFILE_ACTIVE", "1");
-        args.provider = provider_choice_for_named_profile(profile_name);
-    }
+    named_profiles::apply_named_profile(&mut args)?;
 
     if let Some(tool_profile) = args.tool_profile.as_deref() {
         crate::env::set_var("JCODE_TOOL_PROFILE", tool_profile);
@@ -701,7 +691,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
 /// not have (e.g. `auth = "none"`).
 #[path = "dispatch/named_profiles.rs"]
 mod named_profiles;
-use named_profiles::provider_choice_for_named_profile;
 #[cfg(test)]
 use named_profiles::provider_choice_for_named_profile_in;
 

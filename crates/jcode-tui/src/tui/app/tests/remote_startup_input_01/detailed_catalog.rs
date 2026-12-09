@@ -16,6 +16,7 @@ fn test_detailed_catalog_replaces_placeholder_routes_after_names_only_update() {
         // Names-only frame: same model list, no route expansion.
         app.handle_server_event(
             crate::protocol::ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(jcode_provider_core::ModelPickerPolicy { effort: "high".into(), ranked_routes: vec![] }),
                 provider_name: Some("Copilot".to_string()),
                 provider_model: Some("claude-opus-4.6".to_string()),
                 available_models: vec!["claude-opus-4.6".to_string()],
@@ -27,6 +28,7 @@ fn test_detailed_catalog_replaces_placeholder_routes_after_names_only_update() {
         // Detailed frame with identical model names but real routes.
         let detailed_redraw = app.handle_server_event(
             crate::protocol::ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(jcode_provider_core::ModelPickerPolicy { effort: "high".into(), ranked_routes: vec![] }),
                 provider_name: Some("Copilot".to_string()),
                 provider_model: Some("claude-opus-4.6".to_string()),
                 available_models: vec!["claude-opus-4.6".to_string()],

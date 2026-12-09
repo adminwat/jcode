@@ -816,3 +816,37 @@ async fn startup_context_hook_returns_context_and_startup_routing() {
             .is_err()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn startup_context_rejects_malformed_explicit_routes() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let event = HookEvent::new("startup_context");
+    for route in [
+        serde_json::json!(null),
+        serde_json::json!([]),
+        serde_json::json!({}),
+        serde_json::json!({"model": "m"}),
+        serde_json::json!({"model": 1, "effort": "high"}),
+        serde_json::json!({"model": "m", "effort": false}),
+        serde_json::json!({"model": " ", "effort": "high"}),
+        serde_json::json!({"model": "m", "effort": " "}),
+    ] {
+        let response = serde_json::json!({"hookSpecificOutput": {
+            "hookEventName": "startup_context", "additionalContext": "",
+            "startupRouting": route,
+        }});
+        let hook = write_executable_script(
+            temp.path(),
+            "malformed.sh",
+            &format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{response}'\n"),
+        );
+        assert!(
+            run_startup_context(&event, &[hook.to_string_lossy().into_owned()])
+                .await
+                .is_err(),
+            "accepted malformed route: {route}"
+        );
+    }
+}

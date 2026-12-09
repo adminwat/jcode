@@ -4,7 +4,7 @@ use std::sync::Mutex as StdMutex;
 
 /// A provider with a real effort ladder and the same "reject what is not on
 /// it" behavior the production providers have.
-pub(super) struct LadderProvider {
+pub(crate) struct LadderProvider {
     ladder: Vec<&'static str>,
     effort: StdMutex<Option<String>>,
     model: StdMutex<String>,
@@ -13,7 +13,7 @@ pub(super) struct LadderProvider {
 }
 
 impl LadderProvider {
-    pub(super) fn new(ladder: Vec<&'static str>, effort: Option<&str>) -> Self {
+    pub(crate) fn new(ladder: Vec<&'static str>, effort: Option<&str>) -> Self {
         Self {
             ladder,
             effort: StdMutex::new(effort.map(str::to_string)),
@@ -47,6 +47,24 @@ impl Provider for LadderProvider {
     fn set_model(&self, model: &str) -> Result<()> {
         *self.model.lock().unwrap() = model.to_string();
         Ok(())
+    }
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        [
+            ("ladder-model", true),
+            ("policy-model", true),
+            ("unavailable-model", false),
+        ]
+        .into_iter()
+        .map(|(model, available)| crate::provider::ModelRoute {
+            model: model.into(),
+            provider: self.name().into(),
+            api_method: "fixture".into(),
+            available,
+            detail: String::new(),
+            cheapness: None,
+            usage: None,
+        })
+        .collect()
     }
     fn reasoning_effort(&self) -> Option<String> {
         self.effort.lock().unwrap().clone()

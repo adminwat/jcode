@@ -346,6 +346,7 @@ struct PendingModelPickerLoad {
 #[derive(Debug, Clone)]
 struct ModelPickerBuildContext {
     is_remote: bool,
+    picker_policy: Option<jcode_provider_core::ModelPickerPolicy>,
     current_model: String,
     current_provider: String,
     remote_provider_name: Option<String>,
@@ -355,6 +356,7 @@ struct ModelPickerBuildContext {
 }
 
 enum ModelPickerBuildOutcome {
+    Error(String),
     Empty,
     Built {
         entries: Vec<super::PickerEntry>,
@@ -1351,6 +1353,7 @@ pub struct App {
     remote_compaction_mode: Option<crate::config::CompactionMode>,
     remote_available_entries: Vec<String>,
     remote_model_options: Vec<crate::provider::ModelRoute>,
+    remote_picker_policy: Option<jcode_provider_core::ModelPickerPolicy>,
     pending_remote_model_refresh_snapshot: Option<(Vec<String>, Vec<crate::provider::ModelRoute>)>,
     // Remote MCP servers and skills (set from server in remote mode)
     remote_mcp_servers: Vec<String>,

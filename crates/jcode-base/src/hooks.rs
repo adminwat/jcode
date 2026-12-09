@@ -858,16 +858,23 @@ pub async fn run_startup_context(
             contexts.push(context.to_owned());
         }
         if let Some(route) = envelope.get("startupRouting") {
+            let route = route
+                .as_object()
+                .context("startup_context startupRouting must be an object")?;
             let field = |k: &str| {
-                route[k]
-                    .as_str()
+                route
+                    .get(k)
+                    .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
+                    .with_context(|| {
+                        format!("startup_context startupRouting missing nonempty string {k}")
+                    })
             };
             routing = StartupRouting {
-                model: field("model"),
-                effort: field("effort"),
+                model: Some(field("model")?),
+                effort: Some(field("effort")?),
             };
         }
     }

@@ -8,12 +8,24 @@ fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
     assert!(super::model_picker_usage_path().is_none());
     assert!(super::model_picker_favorites_path().is_none());
     assert!(super::remote_model_catalog_cache_path().is_none());
+    crate::env::set_var("JCODE_ROUTING_POLICY", "off");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
     let mut app = crate::tui::app::tests::create_test_app();
     app.is_remote = true;
     app.remote_startup_phase = None;
-    app.remote_provider_name = Some("remote-provider".to_string());
-    app.remote_provider_model = Some("remote-test-model".to_string());
-    app.remote_available_entries = vec!["remote-test-model".to_string()];
+    let event = crate::protocol::ServerEvent::AvailableModelsUpdated {
+        picker_policy: Some(jcode_provider_core::ModelPickerPolicy {
+            effort: "high".into(),
+            ranked_routes: vec![],
+        }),
+        provider_name: Some("remote-provider".into()),
+        provider_model: Some("remote-test-model".into()),
+        available_models: vec!["remote-test-model".into()],
+        available_model_routes: vec![],
+    };
+    let event = serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
+    app.handle_server_event(event, &mut crate::tui::backend::RemoteConnection::dummy());
     assert!(!app.hydrate_remote_model_catalog_cache());
     let routes = app.build_remote_model_routes_fallback();
     assert_eq!(routes.len(), 1);
@@ -40,6 +52,51 @@ fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
         }
     }
     assert!(app.pending_model_switch.is_some());
+}
+
+#[test]
+fn remote_picker_policy_fails_closed_and_orders_server_routes() {
+    let mut app = crate::tui::app::tests::create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("OpenAI".into());
+    app.remote_provider_model = Some("gpt-current-future".into());
+    let routes = vec![
+        model_route("gpt-current-future", "OpenAI", "openai-oauth"),
+        model_route("gpt-preferred-future", "OpenAI", "openai-oauth"),
+    ];
+    let build = |app: &App| {
+        App::build_model_picker_entries(
+            app.model_picker_build_context(),
+            routes.clone(),
+            0,
+            std::time::Instant::now(),
+        )
+    };
+    assert!(matches!(
+        build(&app),
+        super::ModelPickerBuildOutcome::Error(_)
+    ));
+    app.remote_picker_policy = Some(jcode_provider_core::ModelPickerPolicy {
+        effort: "low".into(),
+        ranked_routes: vec![],
+    });
+    assert!(matches!(
+        build(&app),
+        super::ModelPickerBuildOutcome::Error(_)
+    ));
+    app.remote_picker_policy = Some(jcode_provider_core::ModelPickerPolicy {
+        effort: "high".into(),
+        ranked_routes: vec![(
+            "gpt-preferred-future".into(),
+            "OpenAI".into(),
+            "openai-oauth".into(),
+        )],
+    });
+    let super::ModelPickerBuildOutcome::Built { entries, .. } = build(&app) else {
+        panic!("valid server policy must build the picker");
+    };
+    assert!(entries[0].name.starts_with("gpt-preferred-future"));
+    assert_eq!(entries[0].effort.as_deref(), Some("high"));
 }
 
 use super::{
@@ -572,7 +629,7 @@ fn model_picker_recommended_route_is_provider_aware() {
 
 #[test]
 fn remote_model_catalog_cache_keeps_flattened_legacy_schema() {
-    let cache: RemoteModelCatalogCache = serde_json::from_value(serde_json::json!({
+    let mut cache: RemoteModelCatalogCache = serde_json::from_value(serde_json::json!({
         "version": 1,
         "provider_name": "OpenAI",
         "provider_model": "gpt-5.5",
@@ -601,6 +658,18 @@ fn remote_model_catalog_cache_keeps_flattened_legacy_schema() {
     let serialized = serde_json::to_value(&cache).expect("cache should serialize");
     assert_eq!(serialized["provider_name"], "OpenAI");
     assert!(serialized.get("snapshot").is_none());
+    assert!(cache.snapshot.picker_policy.is_none());
+    cache.snapshot.picker_policy = Some(jcode_provider_core::ModelPickerPolicy {
+        effort: "high".into(),
+        ranked_routes: vec![("gpt-5.5".into(), "OpenAI".into(), "openai-oauth".into())],
+    });
+    let mut serialized = serde_json::to_value(&cache).unwrap();
+    let restored: RemoteModelCatalogCache = serde_json::from_value(serialized.clone()).unwrap();
+    assert_eq!(restored.snapshot, cache.snapshot);
+    serialized["picker_policy"] = serde_json::json!({"effort":"low","ranked_routes":[]});
+    let restored: RemoteModelCatalogCache = serde_json::from_value(serialized).unwrap();
+    assert!(restored.snapshot.picker_policy.is_none());
+    assert_eq!(restored.snapshot.model_routes, cache.snapshot.model_routes);
 }
 
 #[test]

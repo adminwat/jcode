@@ -19,6 +19,7 @@ fn test_handle_server_event_available_models_updated_replaces_remote_model_catal
 
     let needs_redraw = app.handle_server_event(
         crate::protocol::ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(jcode_provider_core::ModelPickerPolicy { effort: "high".into(), ranked_routes: vec![] }),
             provider_name: Some("OpenAI".to_string()),
             provider_model: Some("new-model".to_string()),
             available_models: vec!["new-model".to_string(), "second-model".to_string()],
@@ -139,6 +140,7 @@ fn test_remote_available_models_updated_after_refresh_shows_summary_and_updates_
 
     let needs_redraw = app.handle_server_event(
         crate::protocol::ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(jcode_provider_core::ModelPickerPolicy { effort: "high".into(), ranked_routes: vec![] }),
             provider_name: None,
             provider_model: None,
             available_models: vec!["old-model".to_string(), "new-model".to_string()],

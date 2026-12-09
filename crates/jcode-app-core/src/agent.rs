@@ -5,7 +5,7 @@ mod cache_monitor_tests;
 mod compaction;
 mod conversation_reset;
 #[cfg(test)]
-mod effort_route_tests;
+pub(crate) mod effort_route_tests;
 mod environment;
 mod harness_glue;
 mod idle_hibernation;

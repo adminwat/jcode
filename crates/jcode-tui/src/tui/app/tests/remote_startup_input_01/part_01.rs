@@ -710,6 +710,7 @@ fn test_subagent_command_suggestions_include_manual_launch_and_model_policy() {
 }
 
 fn configure_test_remote_models_with_copilot(app: &mut App) {
+    configure_test_remote_picker_policy(app);
     app.is_remote = true;
     app.remote_provider_model = Some("claude-sonnet-4".to_string());
     app.remote_available_entries = vec![
@@ -722,6 +723,7 @@ fn configure_test_remote_models_with_copilot(app: &mut App) {
 }
 
 fn configure_test_remote_models_with_cursor(app: &mut App) {
+    configure_test_remote_picker_policy(app);
     app.is_remote = true;
     app.remote_provider_name = Some("cursor".to_string());
     app.remote_provider_model = Some("composer-1.5".to_string());
@@ -799,6 +801,7 @@ fn test_available_models_updated_event_surfaces_authed_provider_in_remote_model_
     app.is_remote = true;
     app.handle_server_event(
         crate::protocol::ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(jcode_provider_core::ModelPickerPolicy { effort: "high".into(), ranked_routes: vec![] }),
             provider_name: Some("Copilot".to_string()),
             provider_model: Some("claude-opus-4.6".to_string()),
             available_models: vec![
@@ -894,6 +897,7 @@ fn test_duplicate_available_models_updated_event_is_a_no_op() {
 
         app.is_remote = true;
         let event = || crate::protocol::ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(jcode_provider_core::ModelPickerPolicy { effort: "high".into(), ranked_routes: vec![] }),
             provider_name: Some("Copilot".to_string()),
             provider_model: Some("claude-opus-4.6".to_string()),
             available_models: vec!["claude-opus-4.6".to_string()],
@@ -959,6 +963,7 @@ fn test_remote_final_catalog_replaces_post_login_loading_state_in_place() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(jcode_provider_core::ModelPickerPolicy { effort: "high".into(), ranked_routes: vec![] }),
             provider_name: Some("Anthropic".to_string()),
             provider_model: Some("claude-opus-4.6".to_string()),
             available_models: vec!["claude-opus-4.6".to_string()],
@@ -1176,6 +1181,7 @@ fn test_model_picker_remote_falls_back_to_current_model_when_catalog_empty() {
         app.is_remote = true;
         app.remote_provider_name = Some("openrouter".to_string());
         app.remote_provider_model = Some("anthropic/claude-sonnet-4".to_string());
+        configure_test_remote_picker_policy(&mut app);
         app.remote_available_entries.clear();
         app.remote_model_options.clear();
 

@@ -1993,12 +1993,21 @@ fn handle_server_event_inner(
                 app.remote_provider_model = None;
                 app.remote_provider_name = None;
             }
-            let model_catalog_snapshot = jcode_provider_core::ModelCatalogSnapshot::new(
+            let mut model_catalog_snapshot = jcode_provider_core::ModelCatalogSnapshot::new(
                 provider_name,
                 provider_model,
                 available_models,
                 available_model_routes,
             );
+            // History has no policy field; preserve the same server's catalog policy.
+            if !session_changed
+                && model_catalog_snapshot
+                    .provider_name
+                    .as_ref()
+                    .is_none_or(|name| Some(name) == app.remote_provider_name.as_ref())
+            {
+                model_catalog_snapshot.picker_policy = app.remote_picker_policy.clone();
+            }
             history_laps.push(("pre_catalog_replace", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             let catalog_outcome = app.replace_remote_model_catalog_snapshot(model_catalog_snapshot);
@@ -2860,16 +2869,18 @@ fn handle_server_event_inner(
             provider_model,
             available_models,
             available_model_routes,
+            picker_policy,
         } => {
             // Prefetch can hydrate account capabilities after initial History.
             // This legacy event has no tiers, so request authoritative metadata.
             app.model_catalog_after_history = true;
-            let model_catalog_snapshot = jcode_provider_core::ModelCatalogSnapshot::new(
+            let mut model_catalog_snapshot = jcode_provider_core::ModelCatalogSnapshot::new(
                 provider_name,
                 provider_model,
                 available_models,
                 available_model_routes,
             );
+            model_catalog_snapshot.picker_policy = picker_policy;
             let mut explicit_refresh_summary_shown = false;
             if let Some((before_models, before_routes)) =
                 app.pending_remote_model_refresh_snapshot.take()

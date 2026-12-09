@@ -490,12 +490,7 @@ pub use self::reload_state::{
 use self::reload_state::{clear_reload_marker_if_stale_for_pid, publish_reload_socket_ready};
 
 pub use self::lifecycle::configure_temporary_server;
-
-/// The routing policy's bound on model-picker catalog freshness, read live from
-/// `routing-policy.json`. None: no policy, or the policy does not bound it.
-pub fn picker_refresh_ttl() -> Option<std::time::Duration> {
-    turn_failover::best_fit_router::Policy::load()?.picker_refresh_ttl()
-}
+pub use self::model_refresh::{picker_refresh_ttl, picker_startup_priority};
 #[cfg(unix)]
 pub use self::socket::spawn_server_notify;
 #[cfg(unix)]
@@ -535,9 +530,8 @@ mod file_activity_tests;
 /// Idle timeout for the shared server when no clients are connected (5 minutes)
 const IDLE_TIMEOUT_SECS: u64 = 300;
 
-/// How often to check whether the embedding model can be unloaded. Keep this
-/// comfortably below the default idle threshold so reclamation is prompt and
-/// predictable rather than delayed by another full sampling interval.
+/// Embedding unload checks stay below the idle threshold for prompt,
+/// predictable reclamation rather than waiting another full sampling interval.
 const EMBEDDING_IDLE_CHECK_SECS: u64 = 10;
 
 #[cfg(test)]

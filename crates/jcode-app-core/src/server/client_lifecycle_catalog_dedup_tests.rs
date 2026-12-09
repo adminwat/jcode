@@ -34,6 +34,7 @@ fn catalog_dedup_key_ignores_age_drift_but_keeps_real_changes() {
         cheapness: None,
     };
     let event = |detail: &str| ServerEvent::AvailableModelsUpdated {
+        picker_policy: None,
         provider_name: Some("OpenRouter".to_string()),
         provider_model: Some("claude-opus-4.6".to_string()),
         available_models: vec!["claude-opus-4.6".to_string()],
@@ -78,6 +79,7 @@ fn age_normalization_handles_long_non_age_digit_runs() {
 #[test]
 fn catalog_dedup_keeps_model_and_auth_route_changes() {
     let baseline = ServerEvent::AvailableModelsUpdated {
+        picker_policy: None,
         provider_name: Some("test 12m ago".into()),
         provider_model: Some("model 12m ago".into()),
         available_models: vec!["model 12m ago".into()],
@@ -94,13 +96,14 @@ fn catalog_dedup_keeps_model_and_auth_route_changes() {
     let key = available_models_dedup_key(&baseline);
     // Every semantic catalog field must invalidate dedup immediately, with no
     // time-based caching that could mask login/logout or a model switch.
-    for field in 0..9 {
+    for field in 0..10 {
         let mut changed = baseline.clone();
         let ServerEvent::AvailableModelsUpdated {
             provider_name,
             provider_model,
             available_models,
             available_model_routes,
+            picker_policy,
         } = &mut changed
         else {
             unreachable!()
@@ -124,6 +127,12 @@ fn catalog_dedup_keeps_model_and_auth_route_changes() {
                     None,
                     None,
                 ));
+            }
+            9 => {
+                *picker_policy = Some(jcode_provider_core::ModelPickerPolicy {
+                    effort: "high".into(),
+                    ranked_routes: vec![],
+                })
             }
             _ => unreachable!(),
         }

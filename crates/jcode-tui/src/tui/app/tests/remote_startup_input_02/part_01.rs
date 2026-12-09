@@ -264,6 +264,7 @@ fn test_remote_hydrated_catalog_restores_missing_direct_bedrock_route() {
 
         let model = "amazon.nova-pro-v1:0";
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![model.to_string()];
@@ -433,6 +434,7 @@ fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_route
         crate::auth::AuthStatus::invalidate_cache();
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name =
             Some(crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string());
@@ -505,6 +507,7 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
         crate::tui::ui::clear_test_render_state_for_tests();
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("Claude".to_string());
         app.remote_available_entries = vec![
@@ -613,6 +616,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
         crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![
@@ -721,6 +725,7 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
         crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![

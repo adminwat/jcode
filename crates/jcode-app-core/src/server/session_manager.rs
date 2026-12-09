@@ -253,7 +253,7 @@ impl SessionReservation<'_> {
 
     async fn publish_rekeyed(&self, old_id: Option<&str>, agent: AgentHandle) -> Result<()> {
         let observer = {
-            let owner = agent
+            let mut owner = agent
                 .try_lock()
                 .map_err(|_| anyhow::anyhow!("Cannot publish a busy runtime"))?;
             if owner.session_id() != self.session_id {
@@ -262,6 +262,7 @@ impl SessionReservation<'_> {
                     self.session_id
                 );
             }
+            owner.ensure_startup_context().await?;
             owner.server_turn_observer()
         };
         let mut agents = self.manager.agents.write().await;

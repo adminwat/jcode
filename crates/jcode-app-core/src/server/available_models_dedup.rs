@@ -26,6 +26,7 @@ pub(super) fn available_models_dedup_key(event: &ServerEvent) -> String {
         provider_model,
         available_models,
         available_model_routes,
+        picker_policy,
     } = event
     else {
         return crate::protocol::encode_event(event);
@@ -57,8 +58,14 @@ pub(super) fn available_models_dedup_key(event: &ServerEvent) -> String {
             )
         })
         .collect();
-    serde_json::to_string(&(provider_name, provider_model, available_models, routes))
-        .unwrap_or_else(|_| crate::protocol::encode_event(event))
+    serde_json::to_string(&(
+        provider_name,
+        provider_model,
+        available_models,
+        routes,
+        picker_policy,
+    ))
+    .unwrap_or_else(|_| crate::protocol::encode_event(event))
 }
 
 /// Replace `<digits><unit> ago` runs (e.g. `12m ago`, `3h ago`, `5d ago`) with a

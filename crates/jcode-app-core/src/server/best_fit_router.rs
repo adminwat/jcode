@@ -117,6 +117,51 @@ impl Policy {
         }
     }
 
+    pub(crate) fn picker_startup_contract(&self) -> Result<(&str, &str), String> {
+        let phases = self.raw.get("phases").ok_or("missing routing phases")?;
+        let phase = phases
+            .get("startup_phase")
+            .and_then(Value::as_str)
+            .ok_or("missing startup phase")?;
+        let effort = phases
+            .get("effort")
+            .and_then(|v| v.get(phase))
+            .and_then(Value::as_str)
+            .ok_or("missing startup effort")?;
+        let maximum = phases
+            .get("max_effort")
+            .and_then(Value::as_str)
+            .ok_or("missing maximum effort")?;
+        let order = phases
+            .get("effort_order")
+            .and_then(Value::as_array)
+            .ok_or("missing effort order")?;
+        if effort != maximum
+            || !matches!(effort, "high" | "xhigh" | "max")
+            || !order.iter().any(|v| v.as_str() == Some(effort))
+        {
+            return Err(
+                "startup effort must be high or greater and match the configured maximum effort"
+                    .into(),
+            );
+        }
+        let tiers = self
+            .raw
+            .get("tiers")
+            .and_then(Value::as_object)
+            .ok_or("missing routing tiers")?;
+        let mut parents = tiers.iter().filter(|(_, tier)| {
+            tier.get("use_for")
+                .and_then(Value::as_array)
+                .is_some_and(|uses| uses.iter().any(|v| v.as_str() == Some("parent")))
+        });
+        let (tier, _) = parents.next().ok_or("missing parent routing tier")?;
+        if parents.next().is_some() {
+            return Err("ambiguous parent routing tiers".into());
+        }
+        Ok((tier.as_str(), effort))
+    }
+
     fn class_has(&self, class: &str, key: &str, hay: &str) -> bool {
         strs(&self.raw, &format!("/billing/classify/{class}/{key}"))
             .iter()
@@ -183,10 +228,7 @@ impl Policy {
         self.raw.pointer(ptr).and_then(Value::as_u64)
     }
 
-    /// How long the on-disk model picker catalog stays fresh before the TUI refreshes
-    /// every provider's discovery endpoint (`invariants/catalog/picker_refresh_ttl_s`).
-    /// None when the policy does not bound it: the caller then never auto-refreshes,
-    /// rather than inventing a cadence.
+    /// Policy-bound picker freshness; absent bounds disable automatic refresh.
     pub fn picker_refresh_ttl(&self) -> Option<Duration> {
         self.num("/invariants/catalog/picker_refresh_ttl_s")
             .filter(|s| *s > 0)

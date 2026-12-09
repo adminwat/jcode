@@ -3,6 +3,7 @@ fn test_favorite_hotkey_does_not_confirm_remote_placeholder_without_matching_fav
     with_temp_jcode_home(|| {
         let model = "placeholder-favorite-hotkey-model";
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("Some Server".to_string());
         app.remote_provider_model = Some(model.to_string());
@@ -32,6 +33,7 @@ fn test_catalog_update_rebuilds_open_model_picker_with_real_routes() {
     with_temp_jcode_home(|| {
         let model = "gpt-5.5";
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_provider_model = Some(model.to_string());

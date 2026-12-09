@@ -525,65 +525,67 @@ impl Provider for CountingModelRoutesProvider {
 
 #[test]
 fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let calls = StdArc::new(AtomicUsize::new(0));
-    let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
-        calls: StdArc::clone(&calls),
-        route_count: 400,
-        delay: Duration::from_millis(25),
+        let calls = StdArc::new(AtomicUsize::new(0));
+        let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
+            calls: StdArc::clone(&calls),
+            route_count: 400,
+            delay: Duration::from_millis(25),
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.queue_mode = false;
+        app.diff_mode = crate::config::DiffDisplayMode::Inline;
+
+        for c in "/subagent-model".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+                .unwrap();
+        }
+        wait_for_model_picker_load(&mut app);
+
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("subagent model picker should be open");
+        assert!(picker.preview);
+        assert_eq!(picker.entries.len(), 401, "400 models plus inherit");
+        assert!(matches!(
+            picker.entries[0].action,
+            crate::tui::PickerAction::SubagentModelChoice { inherit: true }
+        ));
+        let calls_after_load = calls.load(Ordering::SeqCst);
+
+        for _ in 0..10 {
+            app.handle_key(KeyCode::Down, KeyModifiers::empty())
+                .unwrap();
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            calls_after_load,
+            "navigation must not rebuild or re-query the model catalog"
+        );
+
+        app.handle_key(KeyCode::Char('3'), KeyModifiers::empty())
+            .unwrap();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(
+            !picker.filtered.is_empty(),
+            "typed input should filter models"
+        );
+        assert!(picker.filtered.len() < picker.entries.len());
+
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
+        assert!(app.session.subagent_model.is_some());
+        assert_eq!(app.provider.model(), "counting-a");
     });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    app.queue_mode = false;
-    app.diff_mode = crate::config::DiffDisplayMode::Inline;
-
-    for c in "/subagent-model".chars() {
-        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
-            .unwrap();
-    }
-    wait_for_model_picker_load(&mut app);
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("subagent model picker should be open");
-    assert!(picker.preview);
-    assert_eq!(picker.entries.len(), 401, "400 models plus inherit");
-    assert!(matches!(
-        picker.entries[0].action,
-        crate::tui::PickerAction::SubagentModelChoice { inherit: true }
-    ));
-    let calls_after_load = calls.load(Ordering::SeqCst);
-
-    for _ in 0..10 {
-        app.handle_key(KeyCode::Down, KeyModifiers::empty())
-            .unwrap();
-    }
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        calls_after_load,
-        "navigation must not rebuild or re-query the model catalog"
-    );
-
-    app.handle_key(KeyCode::Char('3'), KeyModifiers::empty())
-        .unwrap();
-    let picker = app.inline_interactive_state.as_ref().unwrap();
-    assert!(
-        !picker.filtered.is_empty(),
-        "typed input should filter models"
-    );
-    assert!(picker.filtered.len() < picker.entries.len());
-
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-    assert!(app.session.subagent_model.is_some());
-    assert_eq!(app.provider.model(), "counting-a");
 }
 
 #[test]
@@ -1475,87 +1477,89 @@ fn test_login_completed_spawns_auth_refresh_when_runtime_is_available() {
 
 #[test]
 fn test_model_picker_waits_for_async_post_login_catalog_activation() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let logged_in = StdArc::new(StdMutex::new(false));
-    let provider: Arc<dyn Provider> = Arc::new(AuthRefreshingMockProvider {
-        logged_in: StdArc::clone(&logged_in),
-    });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    let mut bus_rx = crate::bus::Bus::global().subscribe();
-
-    {
-        let _guard = rt.enter();
-        app.handle_login_completed(crate::bus::LoginCompleted {
-            provider: "auto-import".to_string(),
-            success: true,
-            message: "Imported existing logins".to_string(),
+        let logged_in = StdArc::new(StdMutex::new(false));
+        let provider: Arc<dyn Provider> = Arc::new(AuthRefreshingMockProvider {
+            logged_in: StdArc::clone(&logged_in),
         });
-        app.open_model_picker();
-    }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        let mut bus_rx = crate::bus::Bus::global().subscribe();
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("loading model picker should be open");
-    assert_eq!(picker.entries.len(), 1);
-    assert!(
-        picker.entries[0].options[0]
-            .detail
-            .contains("updating model list")
-    );
-    // The single loading row labels the *current* model (which may legitimately
-    // still be the pre-import one until async activation lands), so check the
-    // route metadata: the stale pre-import catalog route must not be shown as a
-    // selectable ready entry.
-    assert!(
-        !picker
-            .entries
-            .iter()
-            .flat_map(|entry| entry.options.iter())
-            .any(|option| option.api_method == "openai-oauth"),
-        "the stale pre-import catalog must not be presented as ready"
-    );
+        {
+            let _guard = rt.enter();
+            app.handle_login_completed(crate::bus::LoginCompleted {
+                provider: "auto-import".to_string(),
+                success: true,
+                message: "Imported existing logins".to_string(),
+            });
+            app.open_model_picker();
+        }
 
-    let ready = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let event = bus_rx.recv().await.expect("auth catalog event");
-                if matches!(event, crate::bus::BusEvent::AuthCatalogRefreshReady) {
-                    break event;
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("loading model picker should be open");
+        assert_eq!(picker.entries.len(), 1);
+        assert!(
+            picker.entries[0].options[0]
+                .detail
+                .contains("updating model list")
+        );
+        // The single loading row labels the *current* model (which may legitimately
+        // still be the pre-import one until async activation lands), so check the
+        // route metadata: the stale pre-import catalog route must not be shown as a
+        // selectable ready entry.
+        assert!(
+            !picker
+                .entries
+                .iter()
+                .flat_map(|entry| entry.options.iter())
+                .any(|option| option.api_method == "openai-oauth"),
+            "the stale pre-import catalog must not be presented as ready"
+        );
+
+        let ready = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let event = bus_rx.recv().await.expect("auth catalog event");
+                    if matches!(event, crate::bus::BusEvent::AuthCatalogRefreshReady) {
+                        break event;
+                    }
                 }
-            }
-        })
-        .await
-        .expect("post-login activation should finish")
-    });
-    assert!(crate::tui::app::local::handle_bus_event(
-        &mut app,
-        Ok(ready)
-    ));
-    assert!(*logged_in.lock().unwrap());
-    wait_for_model_picker_load(&mut app);
+            })
+            .await
+            .expect("post-login activation should finish")
+        });
+        assert!(crate::tui::app::local::handle_bus_event(
+            &mut app,
+            Ok(ready)
+        ));
+        assert!(*logged_in.lock().unwrap());
+        wait_for_model_picker_load(&mut app);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should refresh in place");
-    assert!(
-        picker
-            .entries
-            .iter()
-            .any(|entry| entry.name == "claude-opus-4.6")
-    );
-    assert!(
-        picker
-            .entries
-            .iter()
-            .any(|entry| entry.name == "grok-code-fast-1")
-    );
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should refresh in place");
+        assert!(
+            picker
+                .entries
+                .iter()
+                .any(|entry| entry.name == "claude-opus-4.6")
+        );
+        assert!(
+            picker
+                .entries
+                .iter()
+                .any(|entry| entry.name == "grok-code-fast-1")
+        );
+    });
 }
 
 #[test]
@@ -1831,67 +1835,71 @@ fn test_local_antigravity_model_picker_selection_preserves_antigravity_provider(
 
 #[test]
 fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
-    let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+    with_local_picker_policy_home(|| {
+        let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-    let model_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "gpt-5.4 (high)")
-        .expect("openrouter-backed OpenAI effort entry should be in picker");
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == model_idx)
-        .expect("entry should be in filtered list");
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should be open");
+        let model_idx = picker
+            .entries
+            .iter()
+            .position(|entry| entry.name == "gpt-5.4 (high)")
+            .expect("openrouter-backed OpenAI effort entry should be in picker");
+        let filtered_pos = picker
+            .filtered
+            .iter()
+            .position(|&i| i == model_idx)
+            .expect("entry should be in filtered list");
 
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("model picker selection should succeed");
+        app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .expect("model picker selection should succeed");
 
-    assert_eq!(
-        set_model_calls.lock().unwrap().as_slice(),
-        ["openai/gpt-5.4@OpenAI"]
-    );
+        assert_eq!(
+            set_model_calls.lock().unwrap().as_slice(),
+            ["openai/gpt-5.4@OpenAI"]
+        );
+    });
 }
 
 #[test]
 fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_prefix() {
-    let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+    with_local_picker_policy_home(|| {
+        let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
 
-    app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("agent model picker should be open");
-    let model_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "gpt-5.4 (high)")
-        .expect("openrouter-backed OpenAI effort entry should be in picker");
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == model_idx)
-        .expect("entry should be in filtered list");
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("agent model picker should be open");
+        let model_idx = picker
+            .entries
+            .iter()
+            .position(|entry| entry.name == "gpt-5.4 (high)")
+            .expect("openrouter-backed OpenAI effort entry should be in picker");
+        let filtered_pos = picker
+            .filtered
+            .iter()
+            .position(|&i| i == model_idx)
+            .expect("entry should be in filtered list");
 
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("agent model picker selection should succeed");
+        app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .expect("agent model picker selection should succeed");
 
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(
-        last.content.contains("openai/gpt-5.4@OpenAI"),
-        "message should show normalized saved spec, got: {}",
-        last.content
-    );
+        let last = app.display_messages.last().expect("display message");
+        assert_eq!(last.role, "system");
+        assert!(
+            last.content.contains("openai/gpt-5.4@OpenAI"),
+            "message should show normalized saved spec, got: {}",
+            last.content
+        );
+    });
 }
 
 #[test]

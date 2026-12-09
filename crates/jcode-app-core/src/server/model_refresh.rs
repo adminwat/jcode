@@ -6,6 +6,52 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
+/// Live policy bound on picker freshness; absent when the policy does not bound it.
+pub fn picker_refresh_ttl() -> Option<Duration> {
+    super::turn_failover::best_fit_router::Policy::load()?.picker_refresh_ttl()
+}
+
+pub fn picker_startup_priority(
+    routes: &[crate::provider::ModelRoute],
+) -> Result<jcode_provider_core::ModelPickerPolicy, String> {
+    use super::turn_failover::best_fit_router::{Policy, approved_profiles};
+    let policy = Policy::load().ok_or("missing or invalid routing policy")?;
+    let (tier, effort) = policy.picker_startup_contract()?;
+    // Catalog availability is authoritative here; opening a picker must not probe networks.
+    let ranked = policy.rank(
+        tier,
+        routes,
+        &approved_profiles(),
+        0,
+        &Default::default(),
+        &|_| true,
+    );
+    let ranked_routes = ranked
+        .into_iter()
+        .map(|(route, _)| {
+            (
+                route.model.clone(),
+                route.provider.clone(),
+                route.api_method.clone(),
+            )
+        })
+        .collect();
+    Ok(jcode_provider_core::ModelPickerPolicy {
+        effort: effort.to_owned(),
+        ranked_routes,
+    })
+}
+
+pub(super) fn picker_policy_revision() -> (Option<String>, Vec<String>) {
+    use super::turn_failover::best_fit_router::{approved_profiles, policy_path};
+    let mut approved: Vec<_> = approved_profiles().into_iter().collect();
+    approved.sort();
+    (
+        policy_path().and_then(|path| std::fs::read_to_string(path).ok()),
+        approved,
+    )
+}
+
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 

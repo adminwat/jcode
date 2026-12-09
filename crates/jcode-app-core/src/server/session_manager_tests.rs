@@ -14,6 +14,7 @@ impl TestHome {
         let dir = tempfile::tempdir().unwrap();
         let previous = std::env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
+        crate::config::invalidate_config_cache();
         Self {
             _dir: dir,
             previous,
@@ -28,6 +29,7 @@ impl Drop for TestHome {
         } else {
             crate::env::remove_var("JCODE_HOME");
         }
+        crate::config::invalidate_config_cache();
     }
 }
 
@@ -59,6 +61,58 @@ async fn agent(session_id: &str) -> AgentHandle {
     Arc::new(Mutex::new(Agent::new_with_session(
         provider, registry, session, None,
     )))
+}
+
+#[tokio::test]
+async fn failed_startup_context_never_publishes_runtime() -> Result<()> {
+    let _env_lock = crate::storage::lock_test_env();
+    let home = TestHome::new();
+    std::fs::write(
+        home._dir.path().join("config.toml"),
+        "[hooks]\nstartup_context = \"false\"\n",
+    )?;
+    crate::config::invalidate_config_cache();
+    let manager = SessionManager::new();
+    let result = manager
+        .register_new("startup".into(), agent("startup").await)
+        .await;
+    assert!(result.is_err(), "startup failure must prevent publication");
+    assert!(manager.read().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_routing_is_applied_before_runtime_publication() -> Result<()> {
+    let _env_lock = crate::storage::lock_test_env();
+    let home = TestHome::new();
+    let hook = home._dir.path().join("startup.sh");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"startup_context\",\"additionalContext\":\"ready\",\"startupRouting\":{\"model\":\"policy-model\",\"effort\":\"high\"}}}'\n",
+    )?;
+    std::fs::write(
+        home._dir.path().join("config.toml"),
+        format!(
+            "[hooks]\nstartup_context = {:?}\n",
+            format!("sh {}", hook.display())
+        ),
+    )?;
+    crate::config::invalidate_config_cache();
+    let provider = Arc::new(crate::agent::effort_route_tests::LadderProvider::new(
+        vec!["low", "high"],
+        Some("low"),
+    ));
+    let registry = crate::tool::Registry::new(provider.clone()).await;
+    let runtime = Agent::new(provider.clone(), registry);
+    let id = runtime.session_id().to_owned();
+    let manager = SessionManager::new();
+    manager
+        .register_new(id.clone(), Arc::new(Mutex::new(runtime)))
+        .await?;
+    assert!(manager.read().await.contains_key(&id));
+    assert_eq!(provider.model(), "policy-model");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+    Ok(())
 }
 
 #[tokio::test]

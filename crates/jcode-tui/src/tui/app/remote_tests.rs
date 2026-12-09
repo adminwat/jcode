@@ -694,6 +694,7 @@ fn history_speed_capabilities_are_authoritative_and_identity_scoped() {
     handle_server_event(
         &mut app,
         ServerEvent::AvailableModelsUpdated {
+            picker_policy: None,
             provider_name: Some("openai".into()),
             provider_model: Some("gpt-6-astra".into()),
             available_models: vec![],
