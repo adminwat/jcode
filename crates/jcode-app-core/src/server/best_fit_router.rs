@@ -5,7 +5,6 @@
 use jcode_provider_core::{ModelRoute, RouteBillingKind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::net::ToSocketAddrs;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -93,95 +92,9 @@ fn strs(v: &Value, ptr: &str) -> Vec<String> {
     }
 }
 
-/// Where the policy file lives, resolved by DISCOVERY rather than by naming one checkout.
-///
-/// Until 2026-11-30 this returned a single hardcoded `<home>/code/<one repo name>/...` path, so
-/// the policy was reachable from exactly one clone on one machine layout: a control-plane repo
-/// checked out anywhere else (a worktree, a different parent directory, a renamed fork, a CI
-/// runner) silently fell back to the built-in defaults, and `load()` cannot tell "no policy
-/// configured" from "policy present but not where I looked". Resolution order, first hit wins:
-///   1. `JCODE_ROUTING_POLICY` -- explicit path, or `off` to disable routing entirely.
-///   2. The config directory beside the live config file, so a runtime can carry its own policy.
-///   3. Upward from the current directory: any ancestor holding the policy file (covers every
-///      worktree and checkout location without naming one).
-///   4. Each configured control-plane search root, discovered from `JCODE_CONTROL_PLANE_DIRS`
-///      (colon-separated) when set, else every immediate child of the home workspace parents that
-///      contains the file. No repository name appears here: the file's own presence identifies it.
-fn policy_file_name() -> &'static str {
-    "routing-policy.json"
-}
-
-fn first_existing(
-    candidates: impl IntoIterator<Item = std::path::PathBuf>,
-) -> Option<std::path::PathBuf> {
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-fn policy_from_ancestors() -> Option<std::path::PathBuf> {
-    let cwd = std::env::current_dir().ok()?;
-    cwd.ancestors()
-        .map(|dir| dir.join(policy_file_name()))
-        .find(|p| p.is_file())
-}
-
-fn policy_from_search_roots() -> Option<std::path::PathBuf> {
-    let name = policy_file_name();
-    if let Ok(dirs) = std::env::var("JCODE_CONTROL_PLANE_DIRS")
-        && !dirs.trim().is_empty()
-    {
-        return first_existing(
-            dirs.split(':')
-                .filter(|d| !d.trim().is_empty())
-                .map(|d| std::path::Path::new(d).join(name)),
-        );
-    }
-    // No roots configured: scan the immediate children of the home workspace parents. The parents
-    // themselves are read from the environment, so no directory name is compiled in.
-    let home = dirs::home_dir()?;
-    let parents = std::env::var("JCODE_WORKSPACE_PARENTS").unwrap_or_default();
-    let parents: Vec<std::path::PathBuf> = if parents.trim().is_empty() {
-        vec![home.clone()]
-    } else {
-        parents
-            .split(':')
-            .filter(|d| !d.trim().is_empty())
-            .map(|d| home.join(d))
-            .collect()
-    };
-    for parent in parents {
-        let direct = parent.join(name);
-        if direct.is_file() {
-            return Some(direct);
-        }
-        let Ok(entries) = std::fs::read_dir(&parent) else {
-            continue;
-        };
-        let mut hits: Vec<std::path::PathBuf> = entries
-            .flatten()
-            .map(|e| e.path().join(name))
-            .filter(|p| p.is_file())
-            .collect();
-        hits.sort(); // deterministic pick when a machine holds several checkouts
-        if let Some(found) = hits.into_iter().next() {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn policy_path() -> Option<std::path::PathBuf> {
-    match std::env::var("JCODE_ROUTING_POLICY") {
-        Ok(p) if p == "off" => return None,
-        Ok(p) if !p.is_empty() => return Some(p.into()),
-        _ => {}
-    }
-    if let Ok(dir) = jcode_base::storage::jcode_dir()
-        && let Some(found) = first_existing([dir.join(policy_file_name())])
-    {
-        return Some(found);
-    }
-    policy_from_ancestors().or_else(policy_from_search_roots)
-}
+/// Policy discovery is shared with the provider transports: see
+/// [`jcode_base::routing_policy::policy_path`].
+pub(crate) use jcode_base::routing_policy::policy_path;
 
 impl Policy {
     pub(crate) fn from_json(text: &str) -> Option<Self> {
@@ -668,26 +581,7 @@ pub(crate) fn step_down_reason(err: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn telemetry(event: Value) {
-    // Same JCODE_HOME rule as state_path: fixture sessions must not write
-    // model_switch rows into the operator's live hook-telemetry.jsonl.
-    let Ok(path) = crate::storage::jcode_dir().map(|h| h.join("logs/hook-telemetry.jsonl")) else {
-        return;
-    };
-    let mut row = serde_json::json!({
-        "ts": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        "hook": "best_fit_router",
-    });
-    if let (Some(o), Value::Object(e)) = (row.as_object_mut(), event) {
-        o.extend(e);
-    }
-    let written = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .and_then(|mut f| writeln!(f, "{row}"));
-    if let Err(e) = written {
-        crate::logging::warn(&format!("best-fit telemetry write failed: {e}"));
-    }
+    jcode_base::routing_policy::telemetry("best_fit_router", event);
 }
 
 /// Cross-process router state shared by every jcode window:

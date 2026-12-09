@@ -1131,6 +1131,32 @@ fn policy_path_prefers_an_explicit_override_and_can_be_switched_off() {
     let _ = std::fs::remove_file(&tmp);
 }
 
+/// The router and the provider transports must read the SAME policy file: discovery is shared in
+/// `jcode_base::routing_policy`, so a policy found by one is the policy found by the other.
+#[test]
+fn router_and_transport_policy_resolve_the_same_file() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let prev = std::env::var_os("JCODE_ROUTING_POLICY");
+    let tmp = std::env::temp_dir().join("jcode-policy-shared-probe.json");
+    let mut doc: Value = serde_json::from_str(POLICY).unwrap();
+    doc["invariants"]["transport"] = serde_json::json!({
+        "cooldown_base_s": 7, "cooldown_max_s": 70, "jitter_fraction": 0.1,
+        "context_ceiling_tokens": {"persistent": 5000, "stateless": 4000}
+    });
+    std::fs::write(&tmp, doc.to_string()).unwrap();
+    jcode_base::env::set_var("JCODE_ROUTING_POLICY", tmp.to_string_lossy().as_ref());
+    assert_eq!(policy_path(), jcode_base::routing_policy::policy_path());
+    assert!(Policy::load().is_some(), "router reads the shared file");
+    let transport = jcode_base::routing_policy::TransportPolicy::load().unwrap();
+    assert_eq!(transport.cooldown_base, Duration::from_secs(7));
+    assert_eq!(transport.ceiling("stateless"), Some(4000));
+    match prev {
+        Some(v) => jcode_base::env::set_var("JCODE_ROUTING_POLICY", v.to_string_lossy().as_ref()),
+        None => jcode_base::env::remove_var("JCODE_ROUTING_POLICY"),
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
 #[test]
 fn picker_refresh_ttl_comes_from_the_policy_or_is_absent() {
     let p = Policy::from_json(POLICY).unwrap();

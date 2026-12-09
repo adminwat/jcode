@@ -3,8 +3,6 @@ use jcode_message_types::StreamEvent;
 pub const WEBSOCKET_FALLBACK_NOTICE: &str = "falling back from websockets to https transport";
 pub const WEBSOCKET_FIRST_EVENT_TIMEOUT_SECS: u64 = 8;
 pub const WEBSOCKET_COMPLETION_TIMEOUT_SECS: u64 = 300;
-pub const WEBSOCKET_MODEL_COOLDOWN_BASE_SECS: u64 = 60;
-pub const WEBSOCKET_MODEL_COOLDOWN_MAX_SECS: u64 = 600;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -156,27 +154,6 @@ pub fn summarize_websocket_fallback_reason(error: &str) -> &'static str {
     classify_websocket_fallback_reason(error).summary()
 }
 
-fn websocket_cooldown_bounds_for_reason(reason: WebsocketFallbackReason) -> (u64, u64) {
-    match reason {
-        WebsocketFallbackReason::ServerRequestedHttps => (
-            WEBSOCKET_MODEL_COOLDOWN_BASE_SECS.saturating_mul(5),
-            WEBSOCKET_MODEL_COOLDOWN_MAX_SECS.saturating_mul(3),
-        ),
-        WebsocketFallbackReason::StreamTimeout => (
-            WEBSOCKET_MODEL_COOLDOWN_BASE_SECS,
-            WEBSOCKET_MODEL_COOLDOWN_MAX_SECS,
-        ),
-        WebsocketFallbackReason::ConnectTimeout
-        | WebsocketFallbackReason::FirstResponseTimeout
-        | WebsocketFallbackReason::ConnectFailed
-        | WebsocketFallbackReason::StreamClosedEarly
-        | WebsocketFallbackReason::WebsocketError => (
-            (WEBSOCKET_MODEL_COOLDOWN_BASE_SECS / 2).max(1),
-            (WEBSOCKET_MODEL_COOLDOWN_MAX_SECS / 2).max(1),
-        ),
-    }
-}
-
 pub fn normalize_transport_model(model: &str) -> Option<String> {
     let normalized = model.trim().to_ascii_lowercase();
     if normalized.is_empty() {
@@ -214,20 +191,6 @@ pub async fn websocket_cooldown_remaining(
     None
 }
 
-pub async fn set_websocket_cooldown(
-    websocket_cooldowns: &Arc<RwLock<HashMap<String, Instant>>>,
-    model: &str,
-) {
-    let Some(key) = normalize_transport_model(model) else {
-        return;
-    };
-
-    let cooldown = Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS);
-    let until = Instant::now() + cooldown;
-    let mut guard = websocket_cooldowns.write().await;
-    guard.insert(key, until);
-}
-
 pub async fn set_websocket_cooldown_for(
     websocket_cooldowns: &Arc<RwLock<HashMap<String, Instant>>>,
     model: &str,
@@ -254,23 +217,16 @@ pub async fn clear_websocket_cooldown(
     guard.remove(&key);
 }
 
-pub fn websocket_cooldown_for_streak(streak: u32, reason: WebsocketFallbackReason) -> Duration {
-    let (base, max) = websocket_cooldown_bounds_for_reason(reason);
-    let base = base as u128;
-    let max = max as u128;
-    let shift = streak.saturating_sub(1).min(16);
-    let scaled = base.saturating_mul(1u128 << shift);
-    Duration::from_secs(scaled.min(max) as u64)
-}
-
+/// Record a persistent-transport failure. `cooldown_for(streak)` comes from the caller's
+/// transport policy, so no cooldown bound is compiled into this crate.
 pub async fn record_websocket_fallback(
     websocket_cooldowns: &Arc<RwLock<HashMap<String, Instant>>>,
     websocket_failure_streaks: &Arc<RwLock<HashMap<String, u32>>>,
     model: &str,
-    reason: WebsocketFallbackReason,
+    cooldown_for: impl FnOnce(u32) -> Duration,
 ) -> (u32, Duration) {
     let Some(key) = normalize_transport_model(model) else {
-        return (0, websocket_cooldown_for_streak(1, reason));
+        return (0, cooldown_for(1));
     };
 
     let streak = {
@@ -280,19 +236,21 @@ pub async fn record_websocket_fallback(
         *entry
     };
 
-    let cooldown = websocket_cooldown_for_streak(streak, reason);
+    let cooldown = cooldown_for(streak);
     set_websocket_cooldown_for(websocket_cooldowns, model, cooldown).await;
     (streak, cooldown)
 }
 
+/// Clear cooldown and streak after a persistent-transport success. Returns the streak that was
+/// cleared: non-zero means this success re-promoted a degraded model.
 pub async fn record_websocket_success(
     websocket_cooldowns: &Arc<RwLock<HashMap<String, Instant>>>,
     websocket_failure_streaks: &Arc<RwLock<HashMap<String, u32>>>,
     model: &str,
-) {
+) -> u32 {
     clear_websocket_cooldown(websocket_cooldowns, model).await;
     let Some(key) = normalize_transport_model(model) else {
-        return;
+        return 0;
     };
     let streak = {
         let mut guard = websocket_failure_streaks.write().await;
@@ -304,4 +262,5 @@ pub async fn record_websocket_success(
             model, streak
         ));
     }
+    streak
 }

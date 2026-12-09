@@ -232,3 +232,5 @@ When running `jcode` inside the jcode repository:
 | Resume session | `jcode --resume fox` reconnects to existing session |
 | `jcode run` | Agent runs in-process; no server unless a tool needs one |
 | `jcode run` + `swarm` | Bootstraps the shared daemon, or a run-owned temporary server when `--socket` is custom |
+| OpenAI persistent socket fails (`auto`) | Model degrades to HTTPS for a policy-bounded, jittered cooldown (`routing-policy.json#/invariants/transport`), the next turn after it probes and re-promotes; `degraded`/`cooldown`/`promoted` rows in `hook-telemetry.jsonl`. No policy block: `auto` fails closed to HTTPS. See `docs/OPENAI_WEBSOCKET.md` |
+| Persistent socket dropped by the peer | Background keepalive's healthcheck invalidates the slot and the task exits; no descriptor or task outlives the session (`concurrent_dropped_persistent_sockets_leak_no_descriptors_or_tasks`) |
