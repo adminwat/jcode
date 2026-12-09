@@ -379,6 +379,7 @@ include!("openai_tests/persistent_prefix.rs");
 include!("openai_tests/cache_affinity.rs");
 
 include!("openai_tests/persistent_cancellation.rs");
+include!("openai_tests/transport_policy.rs");
 
 include!("openai_tests/http_idle.rs");
 include!("openai_tests/overload_retry.rs");

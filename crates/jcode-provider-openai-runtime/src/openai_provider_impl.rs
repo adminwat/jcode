@@ -180,7 +180,7 @@ impl Provider for OpenAIProvider {
             }
         }
         let input_item_count = input.len();
-        let request = self.response_request(&input, tools, system).await;
+        let mut request = self.response_request(&input, tools, system).await;
         let model_id = openai_request_model(&request);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
@@ -198,6 +198,34 @@ impl Provider for OpenAIProvider {
             OpenAITransportMode::WebSocket => true,
             OpenAITransportMode::Auto => Self::should_prefer_websocket(&model_id),
         };
+        // Auto mode is bounded by the routing policy's transport block. Without it, auto fails
+        // closed to the stateless transport for this request (reason written to the ledger).
+        let transport_policy = if use_websocket_transport
+            && matches!(transport_mode_snapshot, OpenAITransportMode::Auto)
+        {
+            crate::transport_state::resolve(&model_id).ok()
+        } else {
+            None
+        };
+        let use_websocket_transport = use_websocket_transport
+            && (transport_policy.is_some()
+                || !matches!(transport_mode_snapshot, OpenAITransportMode::Auto));
+        // Per-transport server-side compaction ceilings from the policy. The persistent request
+        // and the stateless (HTTPS) request differ only in `context_management`, never in the
+        // cached prefix.
+        let mut stateless_request = None;
+        if let Some(policy) = transport_policy.as_ref() {
+            if let Some(ceiling) = policy.ceiling("persistent") {
+                self.apply_transport_ceiling(&mut request, ceiling);
+            }
+            if let Some(ceiling) = policy.ceiling("stateless") {
+                let mut r = request.clone();
+                self.apply_transport_ceiling(&mut r, ceiling);
+                stateless_request = Some(r);
+            }
+        }
+        let request = request;
+        let stateless_request = stateless_request.unwrap_or_else(|| request.clone());
         if use_websocket_transport {
             let warmed = self
                 .prewarm
@@ -399,10 +427,11 @@ impl Provider for OpenAIProvider {
                                     ("transport", "websocket".to_string()),
                                 ],
                             );
-                            record_websocket_success(
+                            crate::transport_state::succeeded(
                                 &websocket_cooldowns,
                                 &websocket_failure_streaks,
                                 &model_for_transport,
+                                "websocket/persistent-reuse",
                             )
                             .await;
                             return;
@@ -500,7 +529,8 @@ impl Provider for OpenAIProvider {
                             OpenAITransportMode::HTTPS => OpenAITransport::HTTPS,
                             OpenAITransportMode::WebSocket => OpenAITransport::WebSocket,
                             OpenAITransportMode::Auto => {
-                                if !Self::should_prefer_websocket(&model_for_transport) {
+                                if !use_websocket_transport {
+                                    // Not preferred, or fail-closed: no usable transport policy.
                                     OpenAITransport::HTTPS
                                 } else if let Some(remaining) = websocket_cooldown_remaining(
                                     &websocket_cooldowns,
@@ -587,7 +617,7 @@ impl Provider for OpenAIProvider {
                             attempt_client,
                             Arc::clone(&credentials),
                             account_label.clone(),
-                            request.clone(),
+                            stateless_request.clone(),
                             if force_https_for_request {
                                 let reason = last_error
                                     .as_ref()
@@ -641,10 +671,11 @@ impl Provider for OpenAIProvider {
                                 ],
                             );
                             if use_websocket {
-                                record_websocket_success(
+                                crate::transport_state::succeeded(
                                     &websocket_cooldowns,
                                     &websocket_failure_streaks,
                                     &model_for_transport,
+                                    "websocket/persistent-fresh",
                                 )
                                 .await;
                             }
@@ -689,12 +720,13 @@ impl Provider for OpenAIProvider {
                                 emit_status_detail(&tx, notice).await;
                             }
                             skip_backoff_once = true;
-                            if matches!(transport_mode, OpenAITransportMode::Auto) {
-                                let (streak, cooldown) = record_websocket_fallback(
+                            if let Some(policy) = transport_policy.as_ref() {
+                                let (streak, cooldown) = crate::transport_state::degraded(
+                                    policy,
                                     &websocket_cooldowns,
                                     &websocket_failure_streaks,
                                     &model_for_transport,
-                                    fallback_reason,
+                                    fallback_reason.summary(),
                                 )
                                 .await;
                                 jcode_base::logging::warn(&format!(

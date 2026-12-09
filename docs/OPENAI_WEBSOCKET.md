@@ -63,6 +63,32 @@ logs include `ws_prewarm_ready`, `ws_prewarm_hit`, `ws_prewarm_miss`, and
 `ws_prewarm_unavailable`. A hit uses the normal `websocket/persistent-reuse`
 connection label. Logs do not include credential identities or warmup inputs.
 
+## Recovery bounds (routing policy)
+
+In `auto` mode every request reads `invariants.transport` from the active
+`routing-policy.json` (the same discovery the best-fit router uses,
+`jcode_base::routing_policy`). Nothing about recovery is compiled in:
+
+- `cooldown_base_s`, `cooldown_max_s`, `jitter_fraction`: a persistent-socket
+  failure moves the model to HTTPS for the base cooldown, doubling per
+  consecutive failure up to the max, each shortened by up to the jitter
+  fraction so sessions that failed together do not re-probe at once. While a
+  cooldown holds, no websocket is dialled. The first turn after it expires
+  probes the persistent transport; success re-promotes it and clears the streak.
+- `context_ceiling_tokens.persistent` / `.stateless`: the server-side
+  compaction threshold sent with each transport's request. Only
+  `context_management` differs between the two requests; instructions, tools
+  and input (the cached prefix) are identical, and no client-side compaction
+  runs on a fallback.
+- Missing or invalid block: `auto` fails closed to HTTPS (no socket, no
+  prewarm) and logs why. An explicit `websocket` or `https` choice is never
+  overridden.
+
+Each transition is one `hook: "transport"` row in
+`~/.jcode/logs/hook-telemetry.jsonl`: `degraded`, `cooldown` (with the
+policy bounds applied), `promoted` (with the cleared streak), and
+`policy_unavailable` (with the reason). Steady-state successes write nothing.
+
 ## Verification
 
 Run the runtime's offline regression suite:

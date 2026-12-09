@@ -1230,6 +1230,21 @@ impl OpenAIProvider {
         )
     }
 
+    /// Replace the server-side compaction threshold with the transport policy's ceiling for
+    /// the transport this request targets. Only the `context_management` field changes: the
+    /// instructions, tools and input (the cached prompt prefix) are untouched. No-op when native
+    /// compaction is off for this request.
+    pub(crate) fn apply_transport_ceiling(&self, request: &mut Value, ceiling: usize) {
+        if let Some(entry) = request
+            .get_mut("context_management")
+            .and_then(Value::as_array_mut)
+            .and_then(|items| items.first_mut())
+        {
+            entry["compact_threshold"] =
+                serde_json::json!(ceiling.max(1000).min(self.context_window().max(1000)));
+        }
+    }
+
     fn parse_max_output_tokens(raw: Option<&str>) -> Option<u32> {
         let raw = match raw {
             Some(value) => value.trim(),
@@ -1599,21 +1614,21 @@ mod openai_provider_impl;
 mod openai_stream_runtime;
 mod openai_websocket_prewarm;
 
+mod transport_state;
 #[path = "openai/websocket_health.rs"]
 mod websocket_health;
 
 use self::websocket_health::{
     WEBSOCKET_FALLBACK_NOTICE, WEBSOCKET_FIRST_EVENT_TIMEOUT_SECS,
     classify_websocket_fallback_reason, is_stream_activity_event, is_websocket_activity_payload,
-    is_websocket_fallback_notice, is_websocket_first_activity_payload, record_websocket_fallback,
-    record_websocket_success, summarize_websocket_fallback_reason, websocket_activity_timeout_kind,
+    is_websocket_fallback_notice, is_websocket_first_activity_payload,
+    summarize_websocket_fallback_reason, websocket_activity_timeout_kind,
     websocket_cooldown_remaining, websocket_next_activity_timeout_secs_with_completion,
 };
 #[cfg(test)]
 use self::websocket_health::{
-    WEBSOCKET_MODEL_COOLDOWN_BASE_SECS, WEBSOCKET_MODEL_COOLDOWN_MAX_SECS, WebsocketFallbackReason,
-    clear_websocket_cooldown, normalize_transport_model, set_websocket_cooldown,
-    websocket_cooldown_for_streak, websocket_next_activity_timeout_secs,
+    clear_websocket_cooldown, normalize_transport_model, record_websocket_fallback,
+    record_websocket_success, set_websocket_cooldown_for, websocket_next_activity_timeout_secs,
     websocket_remaining_timeout_secs,
 };
 

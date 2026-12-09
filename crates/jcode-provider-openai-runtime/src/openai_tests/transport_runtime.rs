@@ -123,24 +123,30 @@ fn test_openai_transport_mode_auto_prefers_websocket_for_openai_models() {
     assert!(OpenAIProvider::should_prefer_websocket("gpt-5.4"));
 }
 
+/// Policy-shaped cooldown for tests: 30s base doubling to a 600s cap, no jitter.
+fn test_transport_policy() -> jcode_base::routing_policy::TransportPolicy {
+    jcode_base::routing_policy::TransportPolicy::from_policy(&serde_json::json!({
+        "invariants": {"transport": {
+            "cooldown_base_s": 30, "cooldown_max_s": 600, "jitter_fraction": 0.0,
+            "context_ceiling_tokens": {"persistent": 120000, "stateless": 120000}
+        }}
+    }))
+    .unwrap()
+}
+
 #[tokio::test]
 async fn test_record_websocket_fallback_sets_cooldown_for_auto_default_models() {
     let cooldowns = Arc::new(RwLock::new(HashMap::new()));
     let streaks = Arc::new(RwLock::new(HashMap::new()));
     let model = "gpt-5.4";
+    let policy = test_transport_policy();
 
-    let (streak, cooldown) = record_websocket_fallback(
-        &cooldowns,
-        &streaks,
-        model,
-        WebsocketFallbackReason::StreamTimeout,
-    )
+    let (streak, cooldown) = record_websocket_fallback(&cooldowns, &streaks, model, |s| {
+        policy.cooldown_for_streak(s, 0.0)
+    })
     .await;
     assert_eq!(streak, 1);
-    assert_eq!(
-        cooldown,
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS)
-    );
+    assert_eq!(cooldown, policy.cooldown_base);
     assert!(
         websocket_cooldown_remaining(&cooldowns, model)
             .await
@@ -160,7 +166,7 @@ async fn test_websocket_cooldown_helpers_set_clear_and_expire() {
             .is_none()
     );
 
-    set_websocket_cooldown(&cooldowns, model).await;
+    set_websocket_cooldown_for(&cooldowns, model, Duration::from_secs(30)).await;
     let remaining = websocket_cooldown_remaining(&cooldowns, model).await;
     assert!(remaining.is_some());
 
@@ -183,83 +189,36 @@ async fn test_websocket_cooldown_helpers_set_clear_and_expire() {
     assert!(!cooldowns.read().await.contains_key(model));
 }
 
-#[test]
-fn test_websocket_cooldown_for_streak_scales_and_caps() {
-    assert_eq!(
-        websocket_cooldown_for_streak(1, WebsocketFallbackReason::StreamTimeout),
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS)
-    );
-    assert_eq!(
-        websocket_cooldown_for_streak(2, WebsocketFallbackReason::StreamTimeout),
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS * 2)
-    );
-    assert_eq!(
-        websocket_cooldown_for_streak(3, WebsocketFallbackReason::StreamTimeout),
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS * 4)
-    );
-    assert_eq!(
-        websocket_cooldown_for_streak(32, WebsocketFallbackReason::StreamTimeout),
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_MAX_SECS)
-    );
-}
-
-#[test]
-fn test_websocket_cooldown_for_reason_adjusts_by_failure_type() {
-    assert_eq!(
-        websocket_cooldown_for_streak(1, WebsocketFallbackReason::ConnectTimeout),
-        Duration::from_secs((WEBSOCKET_MODEL_COOLDOWN_BASE_SECS / 2).max(1))
-    );
-    assert_eq!(
-        websocket_cooldown_for_streak(1, WebsocketFallbackReason::ServerRequestedHttps),
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS * 5)
-    );
-    assert_eq!(
-        websocket_cooldown_for_streak(32, WebsocketFallbackReason::ServerRequestedHttps),
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_MAX_SECS * 3)
-    );
-}
-
 #[tokio::test]
 async fn test_record_websocket_fallback_tracks_streak_and_cooldown() {
     let cooldowns = Arc::new(RwLock::new(HashMap::new()));
     let streaks = Arc::new(RwLock::new(HashMap::new()));
     let model = "gpt-5.3-codex-spark";
+    let policy = test_transport_policy();
 
-    let (streak1, cooldown1) = record_websocket_fallback(
-        &cooldowns,
-        &streaks,
-        model,
-        WebsocketFallbackReason::StreamTimeout,
-    )
+    let (streak1, cooldown1) = record_websocket_fallback(&cooldowns, &streaks, model, |s| {
+        policy.cooldown_for_streak(s, 0.0)
+    })
     .await;
     assert_eq!(streak1, 1);
-    assert_eq!(
-        cooldown1,
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS)
-    );
+    assert_eq!(cooldown1, policy.cooldown_base);
     let remaining1 = websocket_cooldown_remaining(&cooldowns, model)
         .await
         .expect("cooldown should be set");
     assert!(remaining1 <= cooldown1);
 
-    let (streak2, cooldown2) = record_websocket_fallback(
-        &cooldowns,
-        &streaks,
-        model,
-        WebsocketFallbackReason::StreamTimeout,
-    )
+    let (streak2, cooldown2) = record_websocket_fallback(&cooldowns, &streaks, model, |s| {
+        policy.cooldown_for_streak(s, 0.0)
+    })
     .await;
     assert_eq!(streak2, 2);
-    assert_eq!(
-        cooldown2,
-        Duration::from_secs(WEBSOCKET_MODEL_COOLDOWN_BASE_SECS * 2)
-    );
+    assert_eq!(cooldown2, policy.cooldown_base * 2);
     let remaining2 = websocket_cooldown_remaining(&cooldowns, model)
         .await
         .expect("cooldown should be set");
     assert!(remaining2 <= cooldown2);
 
-    record_websocket_success(&cooldowns, &streaks, model).await;
+    assert_eq!(record_websocket_success(&cooldowns, &streaks, model).await, 2);
     assert!(
         websocket_cooldown_remaining(&cooldowns, model)
             .await
@@ -474,13 +433,7 @@ async fn test_record_websocket_success_clears_normalized_keys() {
     let streaks = Arc::new(RwLock::new(HashMap::new()));
     let canonical = "gpt-5.4";
 
-    record_websocket_fallback(
-        &cooldowns,
-        &streaks,
-        canonical,
-        WebsocketFallbackReason::StreamTimeout,
-    )
-    .await;
+    record_websocket_fallback(&cooldowns, &streaks, canonical, |_| Duration::from_secs(30)).await;
     assert!(
         websocket_cooldown_remaining(&cooldowns, canonical)
             .await

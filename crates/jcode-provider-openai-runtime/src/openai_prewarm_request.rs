@@ -26,6 +26,16 @@ impl OpenAIProvider {
         if matches!(mode, OpenAITransportMode::HTTPS) {
             return;
         }
+        // Auto mode without a usable transport policy is fail-closed to the stateless
+        // transport, so there is no socket to prepare.
+        let transport_policy = if matches!(mode, OpenAITransportMode::Auto) {
+            match jcode_base::routing_policy::TransportPolicy::load() {
+                Ok(policy) => Some(policy),
+                Err(_) => return,
+            }
+        } else {
+            None
+        };
         // An existing response chain is more useful than a speculative prefix.
         // Never contend with active generation or keepalive for its socket.
         match self.persistent_ws.try_lock() {
@@ -40,7 +50,7 @@ impl OpenAIProvider {
         let Ok(credentials) = self.credentials.try_read() else {
             return;
         };
-        let request = self.response_request_for_model(
+        let mut request = self.response_request_for_model(
             model,
             &[],
             tools,
@@ -48,6 +58,10 @@ impl OpenAIProvider {
             Self::is_chatgpt_mode(&credentials),
         );
         drop(credentials);
+        // Match the foreground persistent request exactly, or adoption would always miss.
+        if let Some(ceiling) = transport_policy.and_then(|p| p.ceiling("persistent")) {
+            self.apply_transport_ceiling(&mut request, ceiling);
+        }
         if matches!(mode, OpenAITransportMode::Auto)
             && websocket_cooldown_remaining(
                 &self.websocket_cooldowns,
