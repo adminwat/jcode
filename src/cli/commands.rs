@@ -2125,6 +2125,7 @@ struct ModelListRouteReport {
     provider: String,
     model: String,
     method: String,
+    api_method: String,
     available: bool,
 }
 

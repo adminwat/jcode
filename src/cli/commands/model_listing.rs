@@ -45,6 +45,7 @@ pub async fn run_model_command(
                     provider: cli_route_provider_display(&route.provider, &route.api_method),
                     model: route.model.clone(),
                     method: cli_api_method_display(&route.api_method),
+                    api_method: route.api_method.clone(),
                     available: route.available,
                 })
                 .collect(),
@@ -67,3 +68,7 @@ pub async fn run_model_command(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "model_listing_tests.rs"]
+mod tests;
