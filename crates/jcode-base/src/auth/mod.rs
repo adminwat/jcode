@@ -21,6 +21,9 @@ pub mod login_diagnostics;
 pub mod login_ui;
 pub mod muse;
 pub mod oauth;
+mod oauth_lock;
+#[cfg(all(test, unix))]
+mod oauth_lock_tests;
 pub(crate) mod refresh_coordinator;
 pub mod refresh_state;
 pub mod router_transfer;
@@ -139,34 +142,10 @@ fn browser_unusable_here() -> bool {
     )
 }
 
-/// True when the current process is a Rust test binary (`cargo test` /
-/// `cargo nextest`). Cargo places hashed test executables in `deps/` beneath
-/// its build directory, which can be relocated with `CARGO_TARGET_DIR`.
-///
-/// Used to keep tests from opening real browser windows (OAuth login pages,
-/// files) on the developer's desktop: many login/onboarding flows are
-/// exercised by TUI tests, and without this guard each test run could pop
-/// multiple browser tabs. Set `JCODE_ALLOW_BROWSER_IN_TESTS=1` to opt out
-/// (e.g. for an intentionally interactive live test).
-pub fn running_in_test_harness() -> bool {
-    static IN_TEST_HARNESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IN_TEST_HARNESS.get_or_init(|| {
-        if env_truthy("JCODE_ALLOW_BROWSER_IN_TESTS") {
-            return false;
-        }
-        // Hosted runners can relocate test binaries outside Cargo's deps directory.
-        if cfg!(test) {
-            return true;
-        }
-        std::env::current_exe()
-            .ok()
-            .map(|exe| is_test_harness_path(&exe.to_string_lossy()))
-            .unwrap_or(false)
-    })
-}
-
 mod test_harness;
+#[cfg(test)]
 use test_harness::is_test_harness_path;
+pub use test_harness::running_in_test_harness;
 
 fn env_truthy(key: &str) -> bool {
     std::env::var(key)

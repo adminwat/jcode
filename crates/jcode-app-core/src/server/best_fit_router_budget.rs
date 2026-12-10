@@ -8,6 +8,59 @@ use super::{Policy, has_word, strs};
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Only explicitly named rolling durations can match policy windows. An unknown label (including
+/// a calendar month) or invalid utilization remains unknown rather than becoming spent quota.
+fn quota_window_seconds(label: &str) -> Option<u64> {
+    let label = label.trim();
+    let (count, unit) = label
+        .strip_suffix("-hour window")
+        .map(|n| (n, 3600))
+        .or_else(|| label.strip_suffix("-day window").map(|n| (n, 86400)))
+        .or_else(|| label.strip_suffix("-second window").map(|n| (n, 1)))
+        .or_else(|| label.strip_suffix('h').map(|n| (n, 3600)))
+        .or_else(|| label.strip_suffix('d').map(|n| (n, 86400)))?;
+    // A malformed reported duration is unknown quota, never a spent window.
+    let count = match count.parse::<u64>() {
+        Ok(count) => count,
+        Err(_) => return None,
+    };
+    count.checked_mul(unit).filter(|n| *n > 0)
+}
+
+pub(crate) fn account_remaining_quota(provider: &str, label: Option<&str>) -> HashMap<u64, f64> {
+    use crate::usage::{MultiAccountProviderKind, cached_account_usage_snapshot};
+    let kind = match provider.split('@').next().unwrap_or(provider) {
+        "claude" | "anthropic" | "claude-oauth" => MultiAccountProviderKind::Anthropic,
+        "openai" | "openai-oauth" => MultiAccountProviderKind::OpenAI,
+        _ => return HashMap::new(),
+    };
+    let Some(snapshot) = label.and_then(|label| cached_account_usage_snapshot(kind, label)) else {
+        return HashMap::new();
+    };
+    let mut remaining = HashMap::<u64, f64>::new();
+    for (label, ratio) in [
+        (snapshot.primary_label.as_deref(), snapshot.five_hour_ratio),
+        (
+            snapshot.secondary_label.as_deref(),
+            snapshot.seven_day_ratio,
+        ),
+    ] {
+        if let (Some(seconds), Some(ratio)) = (label.and_then(quota_window_seconds), ratio)
+            && ratio.is_finite()
+            && (0.0..=1.0).contains(&ratio)
+        {
+            remaining.insert(seconds, 1.0 - f64::from(ratio));
+        }
+    }
+    remaining
+}
+
+#[cfg(test)]
+#[path = "best_fit_router_budget_tests.rs"]
+mod tests;
+#[cfg(test)]
+pub(crate) use tests::QuotaFixture;
+
 /// Verdict of the step budget for one session tree.
 ///
 /// `winding_down` is the soft ceiling: new breadth (`refuse`) is declined while the reserve keeps
@@ -142,19 +195,26 @@ impl Policy {
         ladder.get(idx).cloned()
     }
 
-    /// Effort a live turn should ESCALATE to, or `None` to leave the current level alone.
+    /// Effort a live turn should use, or `None` to leave the current level alone.
     ///
-    /// Returns the phase effort for `task` only when it sits strictly above `current` on the
+    /// Returns the phase effort for `task` when it sits strictly above `current` on the
     /// ladder: a planning or implementation prompt landing on a session pinned at `low` is raised,
     /// while an operator who chose a higher level than the policy would is never stepped down
     /// mid-session (the quota step-down is the one sanctioned way down). `current` unknown or off
     /// the ladder means the provider has no effort to set, so nothing is returned.
-    pub(crate) fn escalated_effort(&self, task: &str, current: Option<&str>) -> Option<String> {
-        let want = self.effort_for(&self.classify_phase(task), &HashMap::new())?;
+    pub(crate) fn escalated_effort(
+        &self,
+        task: &str,
+        current: Option<&str>,
+        remaining: &HashMap<u64, f64>,
+    ) -> Option<String> {
+        let phase = self.classify_phase(task);
+        let want = self.effort_for(&phase, remaining)?;
         let ladder = self.effort_ladder();
         let rank = |e: &str| ladder.iter().position(|x| x == e);
         let (cur, want_rank) = (rank(current?)?, rank(&want)?);
-        (want_rank > cur).then_some(want)
+        let quota_lowered = want_rank < rank(&self.phase_effort(&phase)?)?;
+        (want_rank > cur || (quota_lowered && want_rank < cur)).then_some(want)
     }
 
     // ---- hierarchical step budget + wind-down -------------------------------------------------

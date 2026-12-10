@@ -54,11 +54,58 @@ where
     Refresh: FnOnce(Option<T>) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<T>>,
 {
+    single_flight_with_policy(
+        key,
+        super::oauth_lock::Policy::load()?,
+        reload,
+        already_refreshed,
+        refresh,
+    )
+    .await
+}
+
+pub(super) async fn single_flight_with_policy<T, Reload, Fresh, Refresh, Fut>(
+    key: String,
+    policy: super::oauth_lock::Policy,
+    reload: Reload,
+    already_refreshed: Fresh,
+    refresh: Refresh,
+) -> anyhow::Result<T>
+where
+    Reload: FnOnce() -> Option<T>,
+    Fresh: FnOnce(&T) -> bool,
+    Refresh: FnOnce(Option<T>) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    let started = tokio::time::Instant::now();
+    let deadline = started
+        .checked_add(policy.timeout)
+        .ok_or_else(|| anyhow::anyhow!("OAuth refresh timeout overflow"))?;
     let lock = lock_for(&key);
-    let _guard = lock.lock().await;
+    let _guard = tokio::time::timeout_at(deadline, lock.lock())
+        .await
+        .map_err(|_| anyhow::anyhow!("OAuth refresh lock timeout"))?;
+    let process_guard = super::oauth_lock::acquire(&policy, &key, deadline).await;
+    crate::logging::auth_event(
+        "oauth_refresh_lock",
+        "oauth",
+        &[
+            (
+                "outcome",
+                if process_guard.is_ok() {
+                    "acquired"
+                } else {
+                    "failed"
+                },
+            ),
+            ("wait_ms", &started.elapsed().as_millis().to_string()),
+        ],
+    );
+    let _process_guard = process_guard?;
     let current = reload();
     if let Some(current) = current {
         if already_refreshed(&current) {
+            crate::logging::auth_event("oauth_refresh_rotation_reused", "oauth", &[]);
             return Ok(current);
         }
         return refresh(Some(current)).await;
@@ -68,7 +115,35 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::single_flight_with_policy as single_flight_at;
     use super::*;
+
+    async fn single_flight<T, Reload, Fresh, Refresh, Fut>(
+        key: String,
+        reload: Reload,
+        fresh: Fresh,
+        refresh: Refresh,
+    ) -> anyhow::Result<T>
+    where
+        Reload: FnOnce() -> Option<T>,
+        Fresh: FnOnce(&T) -> bool,
+        Refresh: FnOnce(Option<T>) -> Fut,
+        Fut: std::future::Future<Output = anyhow::Result<T>>,
+    {
+        let directory = tempfile::tempdir()?;
+        single_flight_at(
+            key,
+            super::super::oauth_lock::Policy {
+                directory: directory.path().to_path_buf(),
+                timeout: std::time::Duration::from_secs(5),
+                poll: std::time::Duration::from_millis(2),
+            },
+            reload,
+            fresh,
+            refresh,
+        )
+        .await
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

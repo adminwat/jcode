@@ -16,6 +16,8 @@
 use serde::{Deserialize, Serialize};
 
 mod client;
+mod managed_boundary;
+pub use managed_boundary::ManagedBoundary;
 mod edit_stats;
 mod events;
 pub use edit_stats::{
