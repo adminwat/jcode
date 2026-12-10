@@ -1,5 +1,54 @@
 use super::*;
 
+/// App-state snapshot the picker entry builder needs off the UI thread.
+#[derive(Debug, Clone)]
+pub(super) struct ModelPickerBuildContext {
+    pub(super) is_remote: bool,
+    pub(super) picker_policy: Option<jcode_provider_core::ModelPickerPolicy>,
+    pub(super) current_model: String,
+    pub(super) current_provider: String,
+    pub(super) remote_provider_name: Option<String>,
+    pub(super) current_api_method: Option<String>,
+    pub(super) current_effort: Option<String>,
+    pub(super) recent_authenticated_provider: Option<String>,
+}
+
+impl App {
+    /// Snapshot of the App state the picker entry builder needs, so the
+    /// expensive build can run off the UI thread.
+    pub(super) fn model_picker_build_context(&self) -> ModelPickerBuildContext {
+        ModelPickerBuildContext {
+            is_remote: self.is_remote,
+            picker_policy: self.remote_picker_policy.clone(),
+            current_model: if self.is_remote {
+                self.remote_provider_model
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_string())
+            } else {
+                self.provider.model().to_string()
+            },
+            current_provider: if self.is_remote {
+                self.remote_provider_name
+                    .clone()
+                    .unwrap_or_else(|| "remote".to_string())
+            } else {
+                self.provider.display_name()
+            },
+            remote_provider_name: self.remote_provider_name.clone(),
+            current_api_method: self.current_route_api_method(),
+            current_effort: if self.is_remote {
+                self.remote_reasoning_effort.clone()
+            } else {
+                self.provider.reasoning_effort()
+            },
+            recent_authenticated_provider: self
+                .recent_authenticated_provider
+                .as_ref()
+                .map(|(provider, _)| provider.clone()),
+        }
+    }
+}
+
 impl App {
     pub(super) fn model_route_cache_marker(route: &crate::provider::ModelRoute) -> String {
         format!(

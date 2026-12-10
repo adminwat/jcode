@@ -6,6 +6,7 @@ use crate::tui::{
     AccountPickerAction, InlineInteractiveState, PickerAction, PickerEntry, PickerKind,
     PickerOption,
 };
+use cache_signature::ModelPickerBuildContext;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -680,20 +681,6 @@ impl App {
             .position(|entry| entry.is_current)
             .unwrap_or(0);
         picker.column = 0;
-    }
-
-    pub(super) fn remote_model_catalog_snapshot(
-        &self,
-    ) -> jcode_provider_core::ModelCatalogSnapshot {
-        jcode_provider_core::ModelCatalogSnapshot {
-            picker_policy: self.remote_picker_policy.clone(),
-            ..jcode_provider_core::ModelCatalogSnapshot::new(
-                self.remote_provider_name.clone(),
-                self.remote_provider_model.clone(),
-                self.remote_available_entries.clone(),
-                self.remote_model_options.clone(),
-            )
-        }
     }
 
     pub(super) fn replace_remote_model_catalog_snapshot(
@@ -1657,40 +1644,6 @@ impl App {
         let ctx = self.model_picker_build_context();
         let outcome = Self::build_model_picker_entries(ctx, routes, routes_ms, picker_started);
         self.apply_built_model_picker(cache_signature, outcome, preserve_input, cache_entries)
-    }
-
-    /// Snapshot of the App state the picker entry builder needs, so the
-    /// expensive build can run off the UI thread.
-    fn model_picker_build_context(&self) -> ModelPickerBuildContext {
-        ModelPickerBuildContext {
-            is_remote: self.is_remote,
-            picker_policy: self.remote_picker_policy.clone(),
-            current_model: if self.is_remote {
-                self.remote_provider_model
-                    .clone()
-                    .unwrap_or_else(|| "unknown".to_string())
-            } else {
-                self.provider.model().to_string()
-            },
-            current_provider: if self.is_remote {
-                self.remote_provider_name
-                    .clone()
-                    .unwrap_or_else(|| "remote".to_string())
-            } else {
-                self.provider.display_name()
-            },
-            remote_provider_name: self.remote_provider_name.clone(),
-            current_api_method: self.current_route_api_method(),
-            current_effort: if self.is_remote {
-                self.remote_reasoning_effort.clone()
-            } else {
-                self.provider.reasoning_effort()
-            },
-            recent_authenticated_provider: self
-                .recent_authenticated_provider
-                .as_ref()
-                .map(|(provider, _)| provider.clone()),
-        }
     }
 
     fn build_model_picker_entries(

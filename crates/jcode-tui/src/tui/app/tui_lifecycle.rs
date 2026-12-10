@@ -1689,14 +1689,6 @@ impl App {
         ));
         app
     }
-
-    /// Mark that a server was just spawned - run_remote will retry initial connection
-    /// instead of failing fatally, allowing the TUI to show while the server starts.
-    pub fn set_server_spawning(&mut self) {
-        self.server_spawning = true;
-        self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);
-        self.remote_startup_phase_started = Some(Instant::now());
-    }
 }
 
 /// Exponential backoff for stream-stall resends: 5s, 10s, 20s, ... (attempt is 1-based).

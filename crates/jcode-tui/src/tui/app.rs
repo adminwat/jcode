@@ -342,19 +342,6 @@ struct PendingModelPickerLoad {
     store_remote_routes: bool,
 }
 
-/// App-state snapshot the picker entry builder needs off the UI thread.
-#[derive(Debug, Clone)]
-struct ModelPickerBuildContext {
-    is_remote: bool,
-    picker_policy: Option<jcode_provider_core::ModelPickerPolicy>,
-    current_model: String,
-    current_provider: String,
-    remote_provider_name: Option<String>,
-    current_api_method: Option<String>,
-    current_effort: Option<String>,
-    recent_authenticated_provider: Option<String>,
-}
-
 enum ModelPickerBuildOutcome {
     Error(String),
     Empty,

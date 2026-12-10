@@ -1,5 +1,43 @@
 use super::*;
 
+#[test]
+fn compact_auth_catalog_activity_reports_changed_and_unchanged_in_two_lines() {
+    let changed = ModelCatalogRefreshSummary {
+        model_count_before: 33,
+        model_count_after: 37,
+        models_added: 14,
+        models_removed: 10,
+        route_count_before: 33,
+        route_count_after: 38,
+        routes_added: 24,
+        routes_removed: 19,
+        routes_changed: 3,
+        ..ModelCatalogRefreshSummary::default()
+    };
+    let changed_message =
+        format_auth_catalog_refresh_complete(Some("OpenAI"), Some("gpt-5.6-sol"), &changed, false);
+    assert_eq!(changed_message.lines().count(), 2);
+    assert!(changed_message.contains("OpenAI catalog changed"));
+    assert!(changed_message.contains("models +14/-10"));
+    assert!(changed_message.contains("routes +24/-19/~3"));
+
+    let unchanged = ModelCatalogRefreshSummary {
+        model_count_before: 37,
+        model_count_after: 37,
+        route_count_before: 38,
+        route_count_after: 38,
+        ..ModelCatalogRefreshSummary::default()
+    };
+    let unchanged_message = format_auth_catalog_refresh_complete(
+        Some("OpenAI"),
+        Some("gpt-5.6-sol"),
+        &unchanged,
+        false,
+    );
+    assert_eq!(unchanged_message.lines().count(), 2);
+    assert!(unchanged_message.contains("OpenAI catalog unchanged: 37 models, 38 routes"));
+}
+
 #[tokio::test]
 async fn failed_refresh_still_publishes_successful_partial_catalog() {
     struct PartialCatalogProvider(std::sync::atomic::AtomicBool);

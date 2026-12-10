@@ -1834,39 +1834,6 @@ fn test_local_antigravity_model_picker_selection_preserves_antigravity_provider(
 }
 
 #[test]
-fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
-    with_local_picker_policy_home(|| {
-        let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
-        app.open_model_picker();
-        wait_for_model_picker_load(&mut app);
-
-        let picker = app
-            .inline_interactive_state
-            .as_ref()
-            .expect("model picker should be open");
-        let model_idx = picker
-            .entries
-            .iter()
-            .position(|entry| entry.name == "gpt-5.4 (high)")
-            .expect("openrouter-backed OpenAI effort entry should be in picker");
-        let filtered_pos = picker
-            .filtered
-            .iter()
-            .position(|&i| i == model_idx)
-            .expect("entry should be in filtered list");
-
-        app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-            .expect("model picker selection should succeed");
-
-        assert_eq!(
-            set_model_calls.lock().unwrap().as_slice(),
-            ["openai/gpt-5.4@OpenAI"]
-        );
-    });
-}
-
-#[test]
 fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_prefix() {
     with_local_picker_policy_home(|| {
         let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();

@@ -47,7 +47,13 @@ pub(super) fn picker_policy_revision() -> (Option<String>, Vec<String>) {
     let mut approved: Vec<_> = approved_profiles().into_iter().collect();
     approved.sort();
     (
-        policy_path().and_then(|path| std::fs::read_to_string(path).ok()),
+        policy_path().and_then(|path| match std::fs::read_to_string(path) {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                crate::logging::warn(&format!("Picker policy revision unavailable: {error}"));
+                None
+            }
+        }),
         approved,
     )
 }

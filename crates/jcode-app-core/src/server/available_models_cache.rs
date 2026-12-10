@@ -167,7 +167,13 @@ fn provider_catalog_snapshot(provider: &dyn Provider) -> ModelCatalogSnapshot {
     snapshot.provider_model = Some(model);
     crate::model_usage::enrich_routes(&mut snapshot.model_routes);
     snapshot.picker_policy =
-        super::model_refresh::picker_startup_priority(&snapshot.model_routes).ok();
+        match super::model_refresh::picker_startup_priority(&snapshot.model_routes) {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                crate::logging::warn(&format!("Model catalog picker policy rejected: {error}"));
+                None
+            }
+        };
     snapshot
 }
 
