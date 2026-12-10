@@ -41,7 +41,12 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
-        msgs = req.get("messages", [])
+        native = self.path.rstrip("/").endswith("/responses")
+        msgs = req.get("input", []) if native else req.get("messages", [])
+        if isinstance(msgs, str):
+            msgs = [{"role": "user", "content": msgs}]
+        msgs = [dict(m, role="tool", content=m.get("output", ""))
+                if m.get("type") == "function_call_output" else m for m in msgs]
         with LOCK, open(LOG, "a") as log:
             log.write(json.dumps({"label": LABEL, "messages": msgs, "agent": bool(req.get("tools")),
                                   "time": time.time()}) + "\n")
@@ -74,12 +79,21 @@ class H(BaseHTTPRequestHandler):
             message = {"role": "assistant", "content": None if tool_calls else text}
             if tool_calls:
                 message["tool_calls"] = tool_calls
-            body = json.dumps({
+            result = {
                 "id": "x", "object": "chat.completion", "model": "fake-model",
                 "choices": [{"index": 0, "finish_reason": "tool_calls" if tool_calls else "stop",
                              "message": message}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            }).encode()
+            }
+            if native:
+                output = [{"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": text}]}]
+                if tool_calls:
+                    output = [{"type": "function_call", "id": "fc_todo",
+                               "call_id": tool_calls[0]["id"], **tool_calls[0]["function"]}]
+                result = {"id": "resp_acceptance", "status": "completed", "output": output,
+                          "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
+            body = json.dumps(result).encode()
             self.send_response(200)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(body)))
@@ -93,6 +107,24 @@ class H(BaseHTTPRequestHandler):
         def event(obj):
             self.wfile.write(b"data: " + json.dumps(obj).encode() + b"\n\n")
             self.wfile.flush()
+
+        if native:
+            if tool_calls:
+                call = tool_calls[0]
+                event({"type": "response.output_item.added", "output_index": 0,
+                       "item": {"type": "function_call", "id": "fc_todo",
+                                "call_id": call["id"], "name": call["function"]["name"],
+                                "arguments": ""}})
+                event({"type": "response.function_call_arguments.delta", "item_id": "fc_todo",
+                       "delta": call["function"]["arguments"]})
+                event({"type": "response.function_call_arguments.done", "item_id": "fc_todo",
+                       "arguments": call["function"]["arguments"]})
+            else:
+                event({"type": "response.output_text.delta", "delta": text})
+            event({"type": "response.completed", "response": {
+                "id": "resp_acceptance", "status": "completed",
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}})
+            return
 
         delta = {"role": "assistant", "content": text}
         if tool_calls:

@@ -3,12 +3,14 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from cloud_acceptance_policy import provision, native_model
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -48,6 +50,7 @@ class CloudTUI:
             (Path(self.runtime.name) / side).mkdir()
         self.children = []
         self.files = []
+        self.tmux_binary = shutil.which("tmux") or "tmux"
         self.env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TERM": "xterm-256color",
                     "HOME": str(self.root / "local-home"), "GIT_CONFIG_NOSYSTEM": "1",
                     "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
@@ -60,9 +63,8 @@ class CloudTUI:
         for name in ("local-repo", "cloud-repo", "local-home", "cloud-home",
                      "control", "ssh", "bin"):
             (self.root / name).mkdir()
-        policy = (Path(__file__).resolve().parent.parent / "tests/fixtures/directive-policy.json").read_bytes()
         for side in ("local", "cloud"):
-            (self.root / f"{side}-home/routing-policy.json").write_bytes(policy)
+            provision(self.root / f"{side}-home")
 
     def checkpoint(self, message):
         print("JCODE_CHECKPOINT " + json.dumps({"message": message, "scenario": self.root.name}), flush=True)
@@ -76,7 +78,7 @@ class CloudTUI:
         return child
 
     def tmux(self, *args):
-        return run(["tmux", "-S", self.sock, *args], env=self.env).stdout
+        return run([self.tmux_binary, "-S", self.sock, *args], env=self.env).stdout
 
     def frame(self):
         text = self.tmux("capture-pane", "-p", "-S", "-1000", "-t", "acceptance")
@@ -159,12 +161,13 @@ class CloudTUI:
         port = wait_for(lambda: (self.root / "model.port").read_text()
                         if (self.root / "model.port").exists() else None, "provider readiness")
         model_env = {
-            "JCODE_OPENAI_COMPAT_API_BASE": f"http://127.0.0.1:{port}/v1",
-            "OPENAI_COMPAT_API_KEY": "synthetic-acceptance-key",
-            "JCODE_OPENAI_COMPAT_DEFAULT_MODEL": "fake-model",
+            "JCODE_OPENAI_API_BASE": f"http://127.0.0.1:{port}/v1",
+            "OPENAI_API_KEY": "synthetic-acceptance-key",
             "JCODE_NO_TELEMETRY": "1", "JCODE_TELEMETRY": "off", "JCODE_NO_AUTO_UPDATE": "1",
             "JCODE_HARNESS_ENFORCEMENT": "0",
         }
+        model = native_model(self.binary, dict(self.env, **model_env,
+                             JCODE_HOME=str(self.root / "local-home")))
         for key in ("host_key", "client_key"):
             run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.root / "ssh" / key)], env=self.env)
         (self.root / "ssh/authorized_keys").write_bytes((self.root / "ssh/client_key.pub").read_bytes())
@@ -238,7 +241,7 @@ LogLevel VERBOSE
                                   capture_output=True, timeout=5).returncode == 0
         wait_for(probe, "isolated real SSH host", 15)
         self.checkpoint("Isolated SSH host is ready")
-        args = [self.binary, "--no-update", "--no-selfdev", "--provider", "openai-compatible", "--model", "fake-model"]
+        args = [self.binary, "--no-update", "--no-selfdev", "--provider", "openai-api", "--model", model]
         command = f"cd {shlex.quote(str(self.repo))} && env -i "
         command += " ".join(shlex.quote(f"{k}={v}") for k, v in self.local_env.items()) + " " + shlex.join(args)
         command += '; result=$?; printf "\\nJCODE_ACCEPTANCE_EXIT=%s\\n" "$result"; sleep 600'
@@ -350,7 +353,7 @@ LogLevel VERBOSE
             self.frame()
         except (subprocess.SubprocessError, OSError):
             pass
-        subprocess.run(["tmux", "-S", self.sock, "kill-server"], env=self.env,
+        subprocess.run([self.tmux_binary, "-S", self.sock, "kill-server"], env=self.env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         for side in ("local", "cloud"):
             env = dict(self.env, HOME=str(self.root / f"{side}-home"),
@@ -376,6 +379,8 @@ LogLevel VERBOSE
         marker = ("JCODE_TEST_WORKSPACE=" + str(self.root)).encode()
         def owned():
             pids = []
+            if not Path("/proc").is_dir():
+                return pids
             for entry in Path("/proc").iterdir():
                 if not entry.name.isdigit() or int(entry.name) == os.getpid():
                     continue

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -21,15 +22,34 @@ import fake_openai_server as provider
 
 
 class Reports(unittest.TestCase):
+    def test_native_model_requires_available_catalog_route(self):
+        from cloud_acceptance_policy import native_model
+        catalog = {"selected_model": "stale", "routes": [
+            {"model": "retired", "available": False},
+            {"model": "admitted", "available": True},
+        ]}
+        with patch("cloud_acceptance_policy.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(catalog))
+            self.assertEqual(native_model("binary", {}), "admitted")
+            for routes in ([], [{"model": "retired", "available": False}]):
+                catalog["routes"] = routes
+                run.return_value = subprocess.CompletedProcess([], 0, json.dumps(catalog))
+                with self.assertRaises(ValueError):
+                    native_model("binary", {})
+
     def test_isolated_homes_receive_required_directive_policy(self):
         from cloud_acceptance_tui import CloudTUI
         with tempfile.TemporaryDirectory() as temp:
             fixture = CloudTUI("/unused-binary", Path(temp) / "fixture")
             self.addCleanup(fixture.runtime.cleanup)
-            source = (SCRIPTS.parent / "tests/fixtures/directive-policy.json").read_bytes()
             for side in ("local", "cloud"):
-                self.assertEqual((fixture.root / f"{side}-home/routing-policy.json").read_bytes(), source)
-            self.assertTrue(json.loads(source)["invariants"]["directive"]["reject_summary_mode_change"])
+                home = fixture.root / f"{side}-home"
+                policy = json.loads((home / "routing-policy.json").read_text())
+                self.assertTrue(policy["invariants"]["directive"]["reject_summary_mode_change"])
+                self.assertTrue(policy["phases"]["startup_effort_normalization"]["require_registry_approved"])
+                self.assertEqual(policy["phases"]["local_preferences"]["unapproved_primary"], "registry_primary")
+                self.assertTrue(policy["tiers"])
+                self.assertIn("metered_approved = true", (home / "config.toml").read_text())
 
     def test_workflow_installs_nondefault_acceptance_prerequisites(self):
         workflow = (SCRIPTS.parent / ".github/workflows/cloud-acceptance.yml").read_text()
@@ -91,12 +111,25 @@ class Provider(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
-    def request(self, messages, stream=False):
-        request = urllib.request.Request(f"http://127.0.0.1:{self.server.server_port}/v1/chat/completions",
-                                         json.dumps({"messages": messages, "stream": stream}).encode(),
+    def request(self, messages, stream=False, native=False):
+        endpoint = "responses" if native else "chat/completions"
+        request = urllib.request.Request(f"http://127.0.0.1:{self.server.server_port}/v1/{endpoint}",
+                                         json.dumps({"input" if native else "messages": messages, "stream": stream}).encode(),
                                          {"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.read().decode()
+
+    def test_native_responses_tool_and_continuation(self):
+        messages = [{"role": "user", "content": "[e2e:todo] work"}]
+        reply = self.request(messages, stream=True, native=True)
+        events = [json.loads(line[6:]) for line in reply.splitlines() if line.startswith("data: ")]
+        self.assertEqual(events[0]["item"]["name"], "todo")
+        self.assertEqual(events[-1]["type"], "response.completed")
+        self.assertEqual(json.loads(events[1]["delta"])["todos"][0]["status"], "in_progress")
+        messages.append({"type": "function_call_output", "call_id": "call_acceptance_todo", "output": "saved"})
+        continuation = json.loads(self.request(messages, native=True))
+        self.assertEqual(continuation["output"][0]["type"], "message")
+        self.assertEqual(json.loads(Path(provider.LOG).read_text().splitlines()[-1])["messages"][-1]["role"], "tool")
 
     def test_todo_uses_real_tool_call_wire_shape(self):
         messages = [{"role": "user", "content": "[e2e:todo] [e2e:hold:abc] work"}]
@@ -208,15 +241,16 @@ class Isolation(unittest.TestCase):
 
     def test_long_artifact_paths_do_not_lengthen_runtime_sockets(self):
         with tempfile.TemporaryDirectory() as temp:
-            fixture = acceptance.CloudTUI("/bin/true", Path(temp) / ("long-artifacts-" * 12))
+            fixture = acceptance.CloudTUI(shutil.which("true"), Path(temp) / ("long-artifacts-" * 12))
             self.addCleanup(fixture.close)
             self.assertLess(len(os.fsencode(fixture.sock)), 100)
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.bind(fixture.sock)
 
+    @unittest.skipUnless(Path("/proc").is_dir(), "orphan ownership uses Linux procfs")
     def test_cleanup_reaps_only_exact_workspace_marker(self):
         with tempfile.TemporaryDirectory() as temp:
-            fixture = acceptance.CloudTUI("/bin/true", Path(temp) / "fixture")
+            fixture = acceptance.CloudTUI(shutil.which("true"), Path(temp) / "fixture")
             owned = subprocess.Popen(["sleep", "60"], env=dict(os.environ, JCODE_TEST_WORKSPACE=str(fixture.root)))
             other = subprocess.Popen(["sleep", "60"], env=dict(os.environ, JCODE_TEST_WORKSPACE=str(fixture.root) + "-other"))
             try:
@@ -231,7 +265,7 @@ class Isolation(unittest.TestCase):
 
     def test_historical_prompt_does_not_count_as_fresh_turn(self):
         with tempfile.TemporaryDirectory() as temp:
-            fixture = acceptance.CloudTUI("/bin/true", Path(temp) / "fixture")
+            fixture = acceptance.CloudTUI(shutil.which("true"), Path(temp) / "fixture")
             self.addCleanup(fixture.close)
             historical = {"agent": True, "messages": [
                 {"role": "user", "content": "acceptance back on laptop"},
@@ -249,7 +283,7 @@ class Isolation(unittest.TestCase):
 
     def test_only_agent_requests_count_as_continuation_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
-            fixture = acceptance.CloudTUI("/bin/true", Path(temp) / "fixture")
+            fixture = acceptance.CloudTUI(shutil.which("true"), Path(temp) / "fixture")
             self.addCleanup(fixture.close)
             (fixture.root / "model.jsonl").write_text(
                 json.dumps({"agent": False, "messages": [{"content": "old cloud notice"}]}) + "\n" +
