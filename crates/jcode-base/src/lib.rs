@@ -19,6 +19,7 @@
 )]
 
 pub mod account_login;
+pub mod active_directive;
 pub mod applets;
 pub mod auth;
 pub mod background;

@@ -6,6 +6,7 @@ use std::sync::Mutex as StdMutex;
 /// it" behavior the production providers have.
 pub(crate) struct LadderProvider {
     ladder: Vec<&'static str>,
+    pub(crate) target_ladder: Option<Vec<&'static str>>,
     effort: StdMutex<Option<String>>,
     model: StdMutex<String>,
     /// Effort each `complete` call was made with, in order.
@@ -16,6 +17,7 @@ impl LadderProvider {
     pub(crate) fn new(ladder: Vec<&'static str>, effort: Option<&str>) -> Self {
         Self {
             ladder,
+            target_ladder: None,
             effort: StdMutex::new(effort.map(str::to_string)),
             model: StdMutex::new("ladder-model".into()),
             requests: Arc::new(StdMutex::new(Vec::new())),
@@ -70,16 +72,25 @@ impl Provider for LadderProvider {
         self.effort.lock().unwrap().clone()
     }
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
-        anyhow::ensure!(self.ladder.contains(&effort), "provider refused {effort}");
+        anyhow::ensure!(
+            self.available_efforts().contains(&effort),
+            "provider refused {effort}"
+        );
         *self.effort.lock().unwrap() = Some(effort.to_string());
         Ok(())
     }
     fn available_efforts(&self) -> Vec<&'static str> {
+        if self.model() == "policy-model" {
+            if let Some(ladder) = &self.target_ladder {
+                return ladder.clone();
+            }
+        }
         self.ladder.clone()
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             ladder: self.ladder.clone(),
+            target_ladder: self.target_ladder.clone(),
             effort: StdMutex::new(self.reasoning_effort()),
             model: StdMutex::new(self.model()),
             requests: Arc::clone(&self.requests),

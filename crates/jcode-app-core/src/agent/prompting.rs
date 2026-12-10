@@ -20,6 +20,12 @@ impl Agent {
     }
 
     pub(crate) async fn ensure_startup_context(&mut self) -> anyhow::Result<()> {
+        self.session.ensure_active_directive()?;
+        self.registry
+            .compaction()
+            .write()
+            .await
+            .set_active_directive(self.session.active_directive.as_ref(), &self.session.id)?;
         let commands = crate::hooks::hook_commands("startup_context");
         if commands.is_empty() || self.cached_startup_context(&commands).is_some() {
             return Ok(());
@@ -35,10 +41,19 @@ impl Agent {
         // The live catalog, so the control plane can route a NEW session from the
         // policy. `payload_json` drops this field first if the payload outgrows
         // its limit; the hook then simply routes nothing.
-        if self.startup_context_source == "create"
-            && let Ok(routes) = serde_json::to_string(&self.provider.model_routes())
-        {
-            event = event.field("MODEL_ROUTES", routes);
+        if self.startup_context_source == "create" {
+            let catalog = self.provider.model_routes();
+            let routes = catalog
+                .iter()
+                .map(|route| {
+                    let mut value = route.with_effort_capabilities(self.provider.as_ref())?;
+                    value["registry_approved"] = serde_json::json!(
+                        crate::auth::lifecycle::is_registry_flagship(route, &catalog)
+                    );
+                    Ok(value)
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            event = event.field("MODEL_ROUTES", serde_json::to_string(&routes)?);
         }
         event.cwd = self.session.working_dir.clone();
         let (context, routing) = crate::hooks::run_startup_context(&event, &commands).await?;
@@ -81,14 +96,29 @@ impl Agent {
             .ok_or_else(|| anyhow::anyhow!("startup routing requires a model"))?;
         let effort = routing
             .effort
-            .ok_or_else(|| anyhow::anyhow!("startup routing requires reasoning effort"))?;
-        let effort = effort.trim().to_ascii_lowercase();
-        anyhow::ensure!(
-            matches!(effort.as_str(), "high" | "xhigh" | "max"),
-            "startup routing requires high or greater reasoning effort"
-        );
+            .map(|effort| effort.trim().to_ascii_lowercase());
         let model_pinned = self.user_selected_model()
             || std::env::var("JCODE_MODEL_PINNED").is_ok_and(|m| !m.trim().is_empty());
+
+        let supported = if model_pinned {
+            self.provider
+                .available_efforts()
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        } else {
+            let routes = self.provider.model_routes();
+            let route = routes.iter().find(|route| route.available && route.model == model)
+                .ok_or_else(|| anyhow::anyhow!("startup routing model is not available in the authenticated catalog: {model}"))?;
+            route.supported_effort_levels(self.provider.as_ref())?
+        };
+        anyhow::ensure!(
+            match effort.as_ref() {
+                Some(effort) => supported.contains(effort),
+                None => supported.is_empty(),
+            },
+            "startup routing effort is incompatible with target capabilities"
+        );
 
         if !model_pinned {
             anyhow::ensure!(
@@ -104,8 +134,10 @@ impl Agent {
             }
         }
 
-        self.set_validated_reasoning_effort(&effort)?;
-        logging::info(&format!("startup routing: effort -> {effort}"));
+        if let Some(effort) = effort {
+            self.set_validated_reasoning_effort(&effort)?;
+            logging::info(&format!("startup routing: effort -> {effort}"));
+        }
         Ok(())
     }
 
@@ -372,12 +404,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_routing_rejects_low_or_unknown_effort_before_model_mutation() {
+    async fn startup_routing_rejects_unsupported_effort_before_model_mutation() {
         for effort in ["none", "minimal", "low", "medium", "unsupported"] {
-            let provider = Arc::new(LadderProvider::new(
-                vec!["none", "minimal", "low", "medium", "high"],
-                Some("low"),
-            ));
+            let provider = Arc::new(LadderProvider::new(vec!["high"], Some("low")));
             let mut agent = agent_with(provider).await;
             agent.startup_context_source = "create".into();
             let generation = agent.provider_model_selection_generation();

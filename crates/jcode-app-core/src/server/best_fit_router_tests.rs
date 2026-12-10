@@ -991,7 +991,7 @@ fn the_spawn_brake_token_and_unit_are_ones_the_policy_actually_emits() {
 fn every_metered_step_unit_has_a_charging_caller_so_none_is_a_bound_that_counts_nothing() {
     // The defect this pins: `step_limits` meters four leaves, but only `max_steps` was ever
     // charged, so `max_turns` and `max_tool_calls` read as bounds while counting nothing -- the
-    // same class as the spawn brake's unmatched token, one level down. Each unit a caller charges
+    // same class as the spawn brake's unpaired token, one level down. Each unit a caller charges
     // is asserted against the policy's OWN leaf names, never a copy of them.
     let p = Policy::from_json(POLICY).unwrap();
     let metered: Vec<&str> = p.step_limits().iter().map(|(k, _)| *k).collect();
@@ -1139,6 +1139,8 @@ fn router_and_transport_policy_resolve_the_same_file() {
     let prev = std::env::var_os("JCODE_ROUTING_POLICY");
     let tmp = std::env::temp_dir().join("jcode-policy-shared-probe.json");
     let mut doc: Value = serde_json::from_str(POLICY).unwrap();
+    doc["phases"]["startup_effort_normalization"] =
+        serde_json::json!({"require_registry_approved":true});
     doc["invariants"]["transport"] = serde_json::json!({
         "cooldown_base_s": 7, "cooldown_max_s": 70, "jitter_fraction": 0.1,
         "context_ceiling_tokens": {"persistent": 5000, "stateless": 4000}

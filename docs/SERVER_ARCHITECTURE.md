@@ -147,6 +147,14 @@ Properties worth knowing:
   spawner: they already bootstrap a daemon through their own startup path, and
   a spawn triggered from deep inside a tool would race that logic.
 
+### Active user authority and route capabilities
+
+`jcode-base::active_directive` owns the latest authoritative user directive in the session checkpoint and journal. `invariants.directive` supplies mode parsing, precedence, rendering and telemetry event names. User messages atomically advance text, SHA-256, mode and historical hashes. Notifications do not advance authority. Compaction generation and restored API messages use `compaction_directive` to prepend the checkpoint authority, validate summary continuity and reject summary-induced mode changes. This leaves the static prompt prefix unchanged.
+
+`ModelRoute::supported_effort_levels` resolves an isolated fork of the selected route, not the current provider's ladder. Unknown capability metadata is distinct from an empty ladder. Startup and automatic route admission reuse the authentication lifecycle's canonical flagship registry. The control-plane policy owns normalization and requires approved registry candidates. No provider/model or effort list is duplicated in the hook.
+
+Isolated retention, socket E2E and cloud acceptance homes provision `tests/fixtures/directive-policy.json`, a test-only projection of the canonical directive registry with source revision recorded. It is not searched or bundled by production policy discovery. Missing production policy still fails closed.
+
 ### Session Ownership Markers (`active_pids`)
 
 `~/.jcode/active_pids/<session_id>` contains the PID of the process that owns the

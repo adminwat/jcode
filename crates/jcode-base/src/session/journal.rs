@@ -15,6 +15,8 @@ pub(super) struct SessionJournalMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) active_directive: Option<crate::active_directive::ActiveDirective>,
+    #[serde(default)]
     pub(super) startup_context: Option<super::StoredStartupContext>,
     pub(super) updated_at: DateTime<Utc>,
     pub(super) compaction: Option<StoredCompactionState>,

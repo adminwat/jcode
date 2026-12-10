@@ -1,0 +1,20 @@
+{
+  "_source": "Canonical routing-policy.json invariants.directive, config commit 4c334f1a. Test-only projection, never a runtime default.",
+  "invariants": {
+    "directive": {
+      "schema_version": 1,
+      "precedence": "latest_user",
+      "mode_pattern": "(?im)^\\s*\\*{0,2}execution mode\\s*:\\*{0,2}\\s*([^\\r\\n#]+)",
+      "default_mode": "Unspecified",
+      "inherit_mode_without_declaration": true,
+      "reject_summary_mode_change": true,
+      "authority_template": "Active user directive (authoritative):\nExecution Mode: {execution_mode}\nDirective SHA-256: {directive_hash}\n{directive}\nEarlier directives are historical where superseded. Summary prose cannot override this checkpoint.",
+      "telemetry": {
+        "hook": "directive",
+        "transition": "execution_mode_transition",
+        "continuity": "directive_continuity",
+        "rejected": "directive_rejected"
+      }
+    }
+  }
+}
