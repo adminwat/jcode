@@ -43,19 +43,21 @@ fn test_model_picker_preview_arrow_keys_navigate() {
 
 #[test]
 fn test_open_model_picker_without_routes_shows_actionable_guidance() {
-    let mut app = create_test_app();
+    with_local_picker_policy_home(|| {
+        let mut app = create_test_app();
 
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    assert!(app.inline_interactive_state.is_none());
-    assert_eq!(app.status_notice(), Some("No models available".to_string()));
+        assert!(app.inline_interactive_state.is_none());
+        assert_eq!(app.status_notice(), Some("No models available".to_string()));
 
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(last.content.contains("/login"));
-    assert!(last.content.contains("/account"));
-    assert!(last.content.contains("/model"));
+        let last = app.display_messages.last().expect("display message");
+        assert_eq!(last.role, "system");
+        assert!(last.content.contains("/login"));
+        assert!(last.content.contains("/account"));
+        assert!(last.content.contains("/model"));
+    });
 }
 
 #[test]
@@ -85,6 +87,7 @@ fn test_remote_model_picker_during_startup_waits_for_session_catalog() {
 fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
     let mut app = create_test_app();
     app.is_remote = true;
+    configure_test_remote_picker_policy(&mut app);
     app.remote_provider_name = Some("openrouter".to_string());
     app.remote_provider_model = Some("model-0".to_string());
     app.remote_available_entries = (0..600).map(|i| format!("model-{i}")).collect();
@@ -109,7 +112,9 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
         "large catalog should build in the background"
     );
     assert_eq!(
-        app.inline_interactive_state.as_ref().map(|p| p.entries.len()),
+        app.inline_interactive_state
+            .as_ref()
+            .map(|p| p.entries.len()),
         Some(1),
         "picker should open immediately with a loading row"
     );
@@ -126,7 +131,10 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
         .as_ref()
         .map(|p| p.entries.len())
         .unwrap_or(0);
-    assert!(entries >= 600, "background build should fill the picker, got {entries}");
+    assert!(
+        entries >= 600,
+        "background build should fill the picker, got {entries}"
+    );
 
     app.inline_interactive_state = None;
     app.open_model_picker();

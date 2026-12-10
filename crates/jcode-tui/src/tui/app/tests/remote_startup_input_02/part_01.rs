@@ -111,6 +111,7 @@ fn test_model_picker_cursor_selection_prefixes_model() {
 fn test_model_picker_bedrock_selection_prefixes_model() {
     let mut app = create_test_app();
     app.is_remote = true;
+    configure_test_remote_picker_policy(&mut app);
     app.remote_available_entries = vec!["amazon.nova-pro-v1:0".to_string()];
     app.remote_model_options = vec![crate::provider::ModelRoute {
         model: "amazon.nova-pro-v1:0".to_string(),
@@ -154,6 +155,7 @@ fn test_model_picker_bedrock_selection_prefixes_model() {
 fn test_model_picker_bedrock_arn_selection_prefixes_model() {
     let mut app = create_test_app();
     app.is_remote = true;
+    configure_test_remote_picker_policy(&mut app);
     let model = "arn:aws:bedrock:us-east-2:302154194530:inference-profile/us.deepseek.r1-v1:0";
     app.remote_available_entries = vec![model.to_string()];
     app.remote_model_options = vec![crate::provider::ModelRoute {
@@ -226,6 +228,7 @@ fn test_remote_placeholder_only_openai_routes_are_replaced_with_real_routes() {
         let model = "gpt-5.5";
         let mut app = create_test_app();
         app.is_remote = true;
+        configure_test_remote_picker_policy(&mut app);
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![model.to_string()];
         app.remote_model_options = vec![crate::provider::ModelRoute {
@@ -346,6 +349,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
         let mut app = create_test_app();
         app.is_remote = true;
         app.remote_available_entries = vec!["claude-fable-5".to_string()];
+        configure_test_remote_picker_policy(&mut app);
         app.remote_model_options = vec![crate::provider::ModelRoute {
             model: "claude-fable-5".to_string(),
             provider: "Anthropic".to_string(),
@@ -750,6 +754,7 @@ fn test_model_picker_ctrl_b_bedrock_selection_saves_bedrock_default() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.is_remote = true;
+        configure_test_remote_picker_policy(&mut app);
         app.remote_available_entries = vec!["amazon.nova-pro-v1:0".to_string()];
         app.remote_model_options = vec![crate::provider::ModelRoute {
             model: "amazon.nova-pro-v1:0".to_string(),
@@ -2231,6 +2236,7 @@ fn test_model_switch_notice_omits_placeholder_route_details() {
         let model = "placeholder-only-model";
         let mut app = create_test_app();
         app.is_remote = true;
+        configure_test_remote_picker_policy(&mut app);
         app.remote_provider_name = Some("Some Server".to_string());
         app.remote_provider_model = Some("other-model".to_string());
         app.remote_available_entries = vec![model.to_string()];
