@@ -66,6 +66,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$W/local-home" "$W/cloud-fs/home" "$W/cloud-fs/repo"
+mkdir -p "$W/cloud-fs/home/.jcode"
+cp "$(dirname "$0")/../tests/fixtures/directive-policy.json" "$W/local-home/routing-policy.json"
+cp "$(dirname "$0")/../tests/fixtures/directive-policy.json" "$W/cloud-fs/home/.jcode/routing-policy.json"
 
 pass() { printf '  PASS %s\n' "$*"; }
 fail() { printf '  FAIL %s\n' "$*"; exit 1; }

@@ -60,6 +60,9 @@ class CloudTUI:
         for name in ("local-repo", "cloud-repo", "local-home", "cloud-home",
                      "control", "ssh", "bin"):
             (self.root / name).mkdir()
+        policy = (Path(__file__).resolve().parent.parent / "tests/fixtures/directive-policy.json").read_bytes()
+        for side in ("local", "cloud"):
+            (self.root / f"{side}-home/routing-policy.json").write_bytes(policy)
 
     def checkpoint(self, message):
         print("JCODE_CHECKPOINT " + json.dumps({"message": message, "scenario": self.root.name}), flush=True)

@@ -21,6 +21,16 @@ import fake_openai_server as provider
 
 
 class Reports(unittest.TestCase):
+    def test_isolated_homes_receive_required_directive_policy(self):
+        from cloud_acceptance_tui import CloudTUI
+        with tempfile.TemporaryDirectory() as temp:
+            fixture = CloudTUI("/unused-binary", Path(temp) / "fixture")
+            self.addCleanup(fixture.runtime.cleanup)
+            source = (SCRIPTS.parent / "tests/fixtures/directive-policy.json").read_bytes()
+            for side in ("local", "cloud"):
+                self.assertEqual((fixture.root / f"{side}-home/routing-policy.json").read_bytes(), source)
+            self.assertTrue(json.loads(source)["invariants"]["directive"]["reject_summary_mode_change"])
+
     def test_workflow_installs_nondefault_acceptance_prerequisites(self):
         workflow = (SCRIPTS.parent / ".github/workflows/cloud-acceptance.yml").read_text()
         install_lines = [line for line in workflow.splitlines()

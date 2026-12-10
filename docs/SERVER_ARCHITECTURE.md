@@ -153,6 +153,8 @@ Properties worth knowing:
 
 `ModelRoute::supported_effort_levels` resolves an isolated fork of the selected route, not the current provider's ladder. Unknown capability metadata is distinct from an empty ladder. Startup and automatic route admission reuse the authentication lifecycle's canonical flagship registry. The control-plane policy owns normalization and requires approved registry candidates. No provider/model or effort list is duplicated in the hook.
 
+Isolated retention, socket E2E and cloud acceptance homes provision `tests/fixtures/directive-policy.json`, a test-only projection of the canonical directive registry with source revision recorded. It is not searched or bundled by production policy discovery. Missing production policy still fails closed.
+
 ### Session Ownership Markers (`active_pids`)
 
 `~/.jcode/active_pids/<session_id>` contains the PID of the process that owns the
