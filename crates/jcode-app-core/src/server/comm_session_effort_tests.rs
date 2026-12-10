@@ -4,25 +4,25 @@ fn swarm_spawn_effort_prefers_explicit_then_config_pin_then_inherit() {
 
     // Explicit spawn argument wins over the config pin (#1165).
     assert_eq!(
-        resolve_swarm_spawn_effort(Some("low"), Some("medium"), None),
+        resolve_swarm_spawn_effort(Some("low"), Some("medium"), None, None),
         Some("low".to_string())
     );
     // A missing or blank spawn argument falls back to `agents.swarm_effort`.
     assert_eq!(
-        resolve_swarm_spawn_effort(None, Some("medium"), None),
+        resolve_swarm_spawn_effort(None, Some("medium"), None, None),
         Some("medium".to_string())
     );
     assert_eq!(
-        resolve_swarm_spawn_effort(Some("  "), Some(" medium "), None),
+        resolve_swarm_spawn_effort(Some("  "), Some(" medium "), None, None),
         Some("medium".to_string())
     );
     // With neither, and no task text for the policy to classify, workers default to low effort.
     assert_eq!(
-        resolve_swarm_spawn_effort(None, None, None),
+        resolve_swarm_spawn_effort(None, None, None, None),
         Some("low".to_string())
     );
     assert_eq!(
-        resolve_swarm_spawn_effort(Some(""), Some(""), None),
+        resolve_swarm_spawn_effort(Some(""), Some(""), None, None),
         Some("low".to_string())
     );
 }
@@ -42,16 +42,16 @@ fn policy_phase_effort_sits_below_explicit_inputs_and_above_the_floor() {
 
     // Explicit inputs still win even when a task is supplied.
     assert_eq!(
-        resolve_swarm_spawn_effort(Some("high"), None, Some("plan the architecture")),
+        resolve_swarm_spawn_effort(Some("high"), None, Some("plan the architecture"), None),
         Some("high".to_string())
     );
     assert_eq!(
-        resolve_swarm_spawn_effort(None, Some("medium"), Some("plan the architecture")),
+        resolve_swarm_spawn_effort(None, Some("medium"), Some("plan the architecture"), None),
         Some("medium".to_string())
     );
     // No policy reachable: the documented floor, never a guess.
     assert_eq!(
-        resolve_swarm_spawn_effort(None, None, Some("plan the architecture")),
+        resolve_swarm_spawn_effort(None, None, Some("plan the architecture"), None),
         Some("low".to_string())
     );
 
@@ -78,4 +78,47 @@ fn per_call_auto_spawn_mode_defers_to_configured_mode() {
     assert_eq!(resolve_swarm_spawn_mode(Some(Visible), Inline), Visible);
     assert_eq!(resolve_swarm_spawn_mode(Some(Headless), Visible), Headless);
     assert_eq!(resolve_swarm_spawn_mode(Some(Inline), Visible), Inline);
+}
+
+#[test]
+fn spawn_quota_consumer_lowers_reported_quota_but_not_unknown() {
+    use super::super::resolve_swarm_spawn_effort;
+    use crate::server::turn_failover::best_fit_router::QuotaFixture;
+    let fixture = QuotaFixture::new();
+    let effort =
+        |method| resolve_swarm_spawn_effort(None, None, Some("plan the architecture"), method);
+    assert_eq!(effort(None).as_deref(), Some("high"));
+    assert_eq!(
+        effort(Some("claude-oauth@spawn-quota-consumer")).as_deref(),
+        Some("high")
+    );
+    fixture.report("spawn-quota-consumer", "0.99", "0.1");
+    assert_eq!(
+        effort(Some("claude-oauth@spawn-quota-consumer")).as_deref(),
+        Some("medium")
+    );
+    assert_eq!(
+        effort(Some("claude-oauth@different-account")).as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        effort(Some("openai-oauth@spawn-quota-consumer")).as_deref(),
+        Some("high")
+    );
+    assert_eq!(effort(Some("claude-api")).as_deref(), Some("high"));
+    assert_eq!(
+        resolve_swarm_spawn_effort(
+            Some("high"),
+            None,
+            Some("plan the architecture"),
+            Some("claude-oauth@spawn-quota-consumer")
+        )
+        .as_deref(),
+        Some("high")
+    );
+    fixture.report("spawn-quota-consumer", "0.1", "0.1");
+    assert_eq!(
+        effort(Some("claude-oauth@spawn-quota-consumer")).as_deref(),
+        Some("high")
+    );
 }

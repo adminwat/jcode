@@ -67,8 +67,10 @@ fn has_word(hay: &str, word: &str) -> bool {
 #[path = "best_fit_router_budget.rs"]
 mod budget;
 #[cfg(test)]
+pub(crate) use budget::QuotaFixture;
+#[cfg(test)]
 use budget::{SPAWN_CAPABILITY, SPAWN_STEP_UNIT, TOOL_CALL_STEP_UNIT, TURN_STEP_UNIT, pool_key};
-pub(crate) use budget::{gate_spawn, meter_turn};
+pub(crate) use budget::{account_remaining_quota, gate_spawn, meter_turn};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SpawnClass {

@@ -447,22 +447,27 @@ impl Agent {
     /// Raise this session's effort to the routing policy's level for the phase `user_message`
     /// classifies into, when the current level is below it. Before this, the coordinator's effort
     /// came from one static config pin for the whole session, so a complex implementation or
-    /// planning prompt ran at `low` and stalled. Escalate-only: see `Policy::escalated_effort`.
+    /// planning prompt ran at `low` and stalled. Reported low quota also permits stepping down.
     pub(super) fn apply_phase_effort(&mut self, user_message: &str) {
         let Some(policy) = crate::server::turn_failover::best_fit_router::Policy::load() else {
             return;
         };
         let current = self.provider.reasoning_effort();
-        let Some(next) = policy.escalated_effort(user_message, current.as_deref()) else {
+        let remaining = crate::server::turn_failover::best_fit_router::account_remaining_quota(
+            self.provider.name(),
+            self.provider.serving_oauth_account_label().as_deref(),
+        );
+        let Some(next) = policy.escalated_effort(user_message, current.as_deref(), &remaining)
+        else {
             return;
         };
         match self.set_reasoning_effort(&next) {
             Ok(_) => crate::logging::info(&format!(
-                "routing-policy: effort escalated {} -> {next} for this turn's phase",
+                "routing-policy: effort adjusted {} -> {next} for this turn's phase and quota",
                 current.as_deref().unwrap_or("")
             )),
             Err(e) => crate::logging::warn(&format!(
-                "routing-policy: effort escalation to {next} failed: {e}"
+                "routing-policy: effort adjustment to {next} failed: {e}"
             )),
         }
     }

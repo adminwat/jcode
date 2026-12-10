@@ -9,6 +9,7 @@ pub(crate) struct LadderProvider {
     pub(crate) target_ladder: Option<Vec<&'static str>>,
     effort: StdMutex<Option<String>>,
     model: StdMutex<String>,
+    quota_account: Option<String>,
     /// Effort each `complete` call was made with, in order.
     requests: Arc<StdMutex<Vec<Option<String>>>>,
 }
@@ -20,6 +21,7 @@ impl LadderProvider {
             target_ladder: None,
             effort: StdMutex::new(effort.map(str::to_string)),
             model: StdMutex::new("ladder-model".into()),
+            quota_account: None,
             requests: Arc::new(StdMutex::new(Vec::new())),
         }
     }
@@ -41,7 +43,14 @@ impl Provider for LadderProvider {
         anyhow::bail!("ladder provider records the request effort and stops the turn")
     }
     fn name(&self) -> &str {
-        "ladder"
+        if self.quota_account.is_some() {
+            "anthropic"
+        } else {
+            "ladder"
+        }
+    }
+    fn oauth_account_label(&self) -> Option<String> {
+        self.quota_account.clone()
     }
     fn model(&self) -> String {
         self.model.lock().unwrap().clone()
@@ -93,9 +102,35 @@ impl Provider for LadderProvider {
             target_ladder: self.target_ladder.clone(),
             effort: StdMutex::new(self.reasoning_effort()),
             model: StdMutex::new(self.model()),
+            quota_account: self.quota_account.clone(),
             requests: Arc::clone(&self.requests),
         })
     }
+}
+
+#[tokio::test]
+async fn live_turn_quota_consumer_lowers_reported_quota_but_not_unknown() {
+    use crate::server::turn_failover::best_fit_router::QuotaFixture;
+    let fixture = QuotaFixture::new();
+    let mut provider = LadderProvider::new(vec!["low", "medium", "high"], Some("high"));
+    provider.quota_account = Some("live-quota-consumer".into());
+    let provider = Arc::new(provider);
+    let mut agent = agent_with(Arc::clone(&provider)).await;
+
+    // No report is not an exhausted subscription.
+    agent.apply_phase_effort("plan the migration");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+    fixture.report("another-account", "0.99", "0.1");
+    agent.apply_phase_effort("plan the migration");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+
+    fixture.report("live-quota-consumer", "0.1", "0.1");
+    agent.apply_phase_effort("plan the migration");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+    fixture.report("live-quota-consumer", "0.99", "0.1");
+    agent.apply_phase_effort("plan the migration");
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("medium"));
+    assert_eq!(agent.session.reasoning_effort.as_deref(), Some("medium"));
 }
 
 pub(super) async fn agent_with(provider: Arc<LadderProvider>) -> Agent {

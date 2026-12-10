@@ -8,6 +8,143 @@ use super::{Policy, has_word, strs};
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Only explicitly named rolling durations can match policy windows. An unknown label (including
+/// a calendar month) or invalid utilization remains unknown rather than becoming spent quota.
+fn quota_window_seconds(label: &str) -> Option<u64> {
+    let label = label.trim();
+    let (count, unit) = label
+        .strip_suffix("-hour window")
+        .map(|n| (n, 3600))
+        .or_else(|| label.strip_suffix("-day window").map(|n| (n, 86400)))
+        .or_else(|| label.strip_suffix("-second window").map(|n| (n, 1)))
+        .or_else(|| label.strip_suffix('h').map(|n| (n, 3600)))
+        .or_else(|| label.strip_suffix('d').map(|n| (n, 86400)))?;
+    count
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(unit)
+        .filter(|n| *n > 0)
+}
+
+pub(crate) fn account_remaining_quota(provider: &str, label: Option<&str>) -> HashMap<u64, f64> {
+    use crate::usage::{MultiAccountProviderKind, cached_account_usage_snapshot};
+    let kind = match provider.split('@').next().unwrap_or(provider) {
+        "claude" | "anthropic" | "claude-oauth" => MultiAccountProviderKind::Anthropic,
+        "openai" | "openai-oauth" => MultiAccountProviderKind::OpenAI,
+        _ => return HashMap::new(),
+    };
+    let Some(snapshot) = label.and_then(|label| cached_account_usage_snapshot(kind, label)) else {
+        return HashMap::new();
+    };
+    let mut remaining = HashMap::<u64, f64>::new();
+    for (label, ratio) in [
+        (snapshot.primary_label.as_deref(), snapshot.five_hour_ratio),
+        (
+            snapshot.secondary_label.as_deref(),
+            snapshot.seven_day_ratio,
+        ),
+    ] {
+        if let (Some(seconds), Some(ratio)) = (label.and_then(quota_window_seconds), ratio)
+            && ratio.is_finite()
+            && (0.0..=1.0).contains(&ratio)
+        {
+            remaining.insert(seconds, 1.0 - f64::from(ratio));
+        }
+    }
+    remaining
+}
+
+#[cfg(test)]
+pub(crate) struct QuotaFixture {
+    _home: crate::auth::test_sandbox::AuthTestSandbox,
+    previous: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+impl QuotaFixture {
+    pub(crate) fn new() -> Self {
+        let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let path = home.root().join("routing-policy.json");
+        let mut policy: Value =
+            serde_json::from_str(include_str!("best_fit_router_fixture.json")).unwrap();
+        policy["phases"]["startup_effort_normalization"] =
+            serde_json::json!({"require_registry_approved": true});
+        policy["phases"]["startup_phase"] = serde_json::json!("planning");
+        policy["phases"]["local_preferences"] = serde_json::json!({
+            "unapproved_primary": "registry_primary", "unapproved_background": "clear",
+            "telemetry_event": "model_preferences_reconciled"
+        });
+        std::fs::write(&path, policy.to_string()).unwrap();
+        let previous = std::env::var_os("JCODE_ROUTING_POLICY");
+        crate::env::set_var("JCODE_ROUTING_POLICY", path);
+        assert!(
+            Policy::load().is_some(),
+            "quota fixture policy must be admitted"
+        );
+        Self {
+            _home: home,
+            previous,
+        }
+    }
+
+    pub(crate) fn report(&self, label: &str, five: &str, seven: &str) {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let reset = (chrono::Utc::now() + chrono::Duration::days(2))
+            .timestamp()
+            .to_string();
+        for (window, ratio) in [("5h", five), ("7d", seven)] {
+            headers.insert(
+                reqwest::header::HeaderName::from_bytes(
+                    format!("anthropic-ratelimit-unified-{window}-utilization").as_bytes(),
+                )
+                .unwrap(),
+                ratio.parse().unwrap(),
+            );
+            headers.insert(
+                reqwest::header::HeaderName::from_bytes(
+                    format!("anthropic-ratelimit-unified-{window}-reset").as_bytes(),
+                )
+                .unwrap(),
+                reset.parse().unwrap(),
+            );
+        }
+        crate::usage::record_anthropic_response_limits("quota-fixture", Some(label), &headers);
+    }
+}
+
+#[cfg(test)]
+impl Drop for QuotaFixture {
+    fn drop(&mut self) {
+        match self.previous.take() {
+            Some(value) => crate::env::set_var("JCODE_ROUTING_POLICY", value),
+            None => crate::env::remove_var("JCODE_ROUTING_POLICY"),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn quota_window_duration_requires_explicit_reported_duration() {
+    for (label, expected) in [
+        ("5h", 18000),
+        ("7d", 604800),
+        ("5-hour window", 18000),
+        ("7-day window", 604800),
+        ("90-second window", 90),
+    ] {
+        assert_eq!(quota_window_seconds(label), Some(expected));
+    }
+    for label in [
+        "Monthly window",
+        "primary",
+        "5h model-specific",
+        "0h",
+        "18446744073709551615d",
+    ] {
+        assert_eq!(quota_window_seconds(label), None);
+    }
+}
+
 /// Verdict of the step budget for one session tree.
 ///
 /// `winding_down` is the soft ceiling: new breadth (`refuse`) is declined while the reserve keeps
@@ -142,19 +279,26 @@ impl Policy {
         ladder.get(idx).cloned()
     }
 
-    /// Effort a live turn should ESCALATE to, or `None` to leave the current level alone.
+    /// Effort a live turn should use, or `None` to leave the current level alone.
     ///
-    /// Returns the phase effort for `task` only when it sits strictly above `current` on the
+    /// Returns the phase effort for `task` when it sits strictly above `current` on the
     /// ladder: a planning or implementation prompt landing on a session pinned at `low` is raised,
     /// while an operator who chose a higher level than the policy would is never stepped down
     /// mid-session (the quota step-down is the one sanctioned way down). `current` unknown or off
     /// the ladder means the provider has no effort to set, so nothing is returned.
-    pub(crate) fn escalated_effort(&self, task: &str, current: Option<&str>) -> Option<String> {
-        let want = self.effort_for(&self.classify_phase(task), &HashMap::new())?;
+    pub(crate) fn escalated_effort(
+        &self,
+        task: &str,
+        current: Option<&str>,
+        remaining: &HashMap<u64, f64>,
+    ) -> Option<String> {
+        let phase = self.classify_phase(task);
+        let want = self.effort_for(&phase, remaining)?;
         let ladder = self.effort_ladder();
         let rank = |e: &str| ladder.iter().position(|x| x == e);
         let (cur, want_rank) = (rank(current?)?, rank(&want)?);
-        (want_rank > cur).then_some(want)
+        let quota_lowered = want_rank < rank(&self.phase_effort(&phase)?)?;
+        (want_rank > cur || (quota_lowered && want_rank < cur)).then_some(want)
     }
 
     // ---- hierarchical step budget + wind-down -------------------------------------------------

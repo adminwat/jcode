@@ -21,6 +21,9 @@ pub mod login_diagnostics;
 pub mod login_ui;
 pub mod muse;
 pub mod oauth;
+mod oauth_lock;
+#[cfg(all(test, unix))]
+mod oauth_lock_tests;
 pub(crate) mod refresh_coordinator;
 pub mod refresh_state;
 pub mod router_transfer;

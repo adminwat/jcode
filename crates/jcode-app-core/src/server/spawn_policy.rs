@@ -12,6 +12,7 @@ pub(in crate::server) fn resolve_swarm_spawn_effort(
     requested_effort: Option<&str>,
     configured_swarm_effort: Option<&str>,
     task: Option<&str>,
+    route_api_method: Option<&str>,
 ) -> Option<String> {
     let clean = |effort: Option<&str>| {
         effort
@@ -21,7 +22,7 @@ pub(in crate::server) fn resolve_swarm_spawn_effort(
     };
     clean(requested_effort)
         .or_else(|| clean(configured_swarm_effort))
-        .or_else(|| policy_phase_effort(task?))
+        .or_else(|| policy_phase_effort(task?, route_api_method))
         .or_else(|| Some(DEFAULT_SWARM_WORKER_EFFORT.to_string()))
 }
 
@@ -30,12 +31,17 @@ pub(in crate::server) fn resolve_swarm_spawn_effort(
 /// `None` when no policy is reachable, so an absent policy keeps the documented floor rather than
 /// inventing a level. The quota step-down runs through the same call: `remaining` carries one entry
 /// per window the live route reports, and `effort_for` treats an absent window as NOT spent, so
-/// the empty map this path passes today steps nothing down. That keeps one step-down
-/// implementation instead of a second phase-only path that a future usage feed would have to
-/// remember to replace.
-fn policy_phase_effort(task: &str) -> Option<String> {
+/// missing or unreported windows step nothing down.
+fn policy_phase_effort(task: &str, route_api_method: Option<&str>) -> Option<String> {
     let policy = crate::server::turn_failover::best_fit_router::Policy::load()?;
-    let remaining = std::collections::HashMap::new();
+    let remaining = route_api_method
+        .map(|method| {
+            crate::server::turn_failover::best_fit_router::account_remaining_quota(
+                method,
+                jcode_provider_core::oauth_account_label(method),
+            )
+        })
+        .unwrap_or_default();
     policy.effort_for(&policy.classify_phase(task), &remaining)
 }
 

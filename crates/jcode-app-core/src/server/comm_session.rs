@@ -433,6 +433,7 @@ pub(super) async fn spawn_swarm_agent(
         requested_effort.as_deref(),
         agents_config.swarm_effort.as_deref(),
         Some(spawn_task),
+        spawn_route_api_method.as_deref(),
     );
     log_spawn_resolution(
         (

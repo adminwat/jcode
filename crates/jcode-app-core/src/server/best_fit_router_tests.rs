@@ -783,22 +783,28 @@ fn turn_effort_escalates_from_a_low_pin_but_never_steps_an_operator_down() {
     let execution = p.phase_effort("execution").unwrap();
     // A session pinned at low is raised to the phase level for planning and implementation.
     assert_eq!(
-        p.escalated_effort("plan the migration", Some("low")),
+        p.escalated_effort("plan the migration", Some("low"), &HashMap::new()),
         Some(planning.clone())
     );
     assert_eq!(
-        p.escalated_effort("fix the handler", Some("low")),
+        p.escalated_effort("fix the handler", Some("low"), &HashMap::new()),
         Some(execution.clone())
     );
     // Already at or above the phase level: untouched.
     assert_eq!(
-        p.escalated_effort("fix the handler", Some(&execution)),
+        p.escalated_effort("fix the handler", Some(&execution), &HashMap::new()),
         None
     );
-    assert_eq!(p.escalated_effort("fix the handler", Some("xhigh")), None);
+    assert_eq!(
+        p.escalated_effort("fix the handler", Some("xhigh"), &HashMap::new()),
+        None
+    );
     // No current effort (provider without the knob) or an unknown level: nothing to set.
-    assert_eq!(p.escalated_effort("plan it", None), None);
-    assert_eq!(p.escalated_effort("plan it", Some("turbo")), None);
+    assert_eq!(p.escalated_effort("plan it", None, &HashMap::new()), None);
+    assert_eq!(
+        p.escalated_effort("plan it", Some("turbo"), &HashMap::new()),
+        None
+    );
 }
 
 #[test]

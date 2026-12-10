@@ -329,6 +329,7 @@ fn stop_global_stream(control: &GlobalEventControl, error: Option<Error>) {
 type Subscriber = (u64, Option<String>, Sender<ApiEvent>);
 
 struct Inner {
+    managed_boundary: Option<jcode_harness_api::ManagedBoundary>,
     writer: Mutex<Box<dyn Write + Send>>,
     /// Requests waiting for their `reply_to` frame.
     pending: Mutex<HashMap<u64, Sender<ServerFrame>>>,
@@ -427,6 +428,7 @@ impl JcodeClient {
             std::path::PathBuf::new(),
             false,
             Some((options, Arc::clone(&process))),
+            None,
         );
         let _ = deadline.send(());
         let _ = watchdog.join();
@@ -490,13 +492,32 @@ impl JcodeClient {
             path,
             true,
             None,
+            None,
         )
     }
 
     /// Connect over a caller-supplied transport. The seam tests use.
     pub fn connect_with(transport: Box<dyn Transport>, options: ConnectOptions) -> Result<Self> {
         let path = options.socket_path.clone().unwrap_or_else(api_socket_path);
-        Self::over(transport, &options, path, false, None)
+        Self::over(transport, &options, path, false, None, None)
+    }
+
+    /// Opt-in registry admission before all dispatch, including the handshake.
+    /// Existing connect/connect_with/SSH clients remain unmanaged.
+    pub fn connect_with_managed(
+        transport: Box<dyn Transport>,
+        options: ConnectOptions,
+        boundary: jcode_harness_api::ManagedBoundary,
+    ) -> Result<Self> {
+        boundary
+            .admit(
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                "typed_sdk",
+            )
+            .map_err(jcode_harness_api::FrameError::Io)?;
+        let path = options.socket_path.clone().unwrap_or_else(api_socket_path);
+        Self::over(transport, &options, path, false, None, Some(boundary))
     }
 
     fn over(
@@ -505,6 +526,7 @@ impl JcodeClient {
         socket_path: std::path::PathBuf,
         native_socket: bool,
         ssh: Option<(SshConnectOptions, Arc<SshProcess>)>,
+        managed_boundary: Option<jcode_harness_api::ManagedBoundary>,
     ) -> Result<Self> {
         let hello_timeout = ssh
             .as_ref()
@@ -517,6 +539,7 @@ impl JcodeClient {
         let shutdown = transport.shutdown_handle();
         let (reader, writer) = transport.split()?;
         let inner = Arc::new(Inner {
+            managed_boundary,
             writer: Mutex::new(writer),
             pending: Mutex::new(HashMap::new()),
             subscribers: Mutex::new(Vec::new()),
@@ -626,6 +649,15 @@ impl JcodeClient {
     fn write(&self, frame: ClientFrame) -> Result<()> {
         if self.inner.closed.load(Ordering::Relaxed) {
             return Err(self.disconnect_error());
+        }
+        if let Some(boundary) = &self.inner.managed_boundary {
+            boundary
+                .admit(
+                    env!("CARGO_PKG_NAME"),
+                    env!("CARGO_PKG_VERSION"),
+                    "typed_sdk",
+                )
+                .map_err(jcode_harness_api::FrameError::Io)?;
         }
         let mut writer = self.inner.writer.lock().map_err(poisoned)?;
         write_frame(&mut *writer, &frame).map_err(|error| {

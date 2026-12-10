@@ -162,6 +162,7 @@ pub struct HarnessClient<R: BufRead, W: Write> {
     reader: R,
     writer: W,
     next_id: u64,
+    managed_boundary: Option<crate::ManagedBoundary>,
 }
 
 impl<R: BufRead, W: Write> HarnessClient<R, W> {
@@ -170,6 +171,15 @@ impl<R: BufRead, W: Write> HarnessClient<R, W> {
             reader,
             writer,
             next_id: 1,
+            managed_boundary: None,
+        }
+    }
+
+    /// Explicitly opt into registry-owner admission before every frame, including hello.
+    pub fn new_managed(reader: R, writer: W, boundary: crate::ManagedBoundary) -> Self {
+        Self {
+            managed_boundary: Some(boundary),
+            ..Self::new(reader, writer)
         }
     }
 
@@ -186,6 +196,13 @@ impl<R: BufRead, W: Write> HarnessClient<R, W> {
 
     /// Send a request, returning the assigned frame id.
     pub fn send(&mut self, request: ApiRequest) -> Result<u64, FrameError> {
+        if let Some(boundary) = &self.managed_boundary {
+            boundary.admit(
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                "worker_protocol",
+            )?;
+        }
         let id = self.next_id;
         self.next_id += 1;
         write_frame(&mut self.writer, &ClientFrame::new(id, request))?;
