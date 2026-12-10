@@ -196,6 +196,9 @@ const RUST_ONLY: &[&str] = &[
     // `connect_with` is the explicit transport seam Rust tests use; TypeScript
     // accepts its transport through the options passed to `connect`.
     "connect_with",
+    // Native registry-owner process admission wraps Rust's transport seam.
+    // This is not a shared wire capability; TypeScript has no native owner adapter.
+    "connect_with_managed",
     // `Drop` closes the connection in Rust, so there is no `close()` to mirror.
     "is_closed",
     // Rust event channels close without an error payload. TS transports expose

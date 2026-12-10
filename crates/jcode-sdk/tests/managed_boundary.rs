@@ -87,7 +87,13 @@ fn managed_sdk_refuses_missing_unapproved_and_drift_before_handshake() {
     ] {
         owner.set(entry);
         let (transport, seen) = server();
-        assert!(JcodeClient::connect_with_managed(transport, options(), owner.boundary()).is_err());
+        let error = JcodeClient::connect_with_managed(transport, options(), owner.boundary())
+            .err()
+            .expect("managed boundary must refuse before handshake");
+        assert!(
+            error.message.contains("managed boundary admission denied"),
+            "expected approval denial, got {error:?}"
+        );
         assert_eq!(seen.load(Ordering::SeqCst), 0);
     }
     std::fs::remove_file(owner.root.join("config.json")).unwrap();
