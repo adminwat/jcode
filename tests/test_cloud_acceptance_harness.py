@@ -36,16 +36,24 @@ class Reports(unittest.TestCase):
         from cloud_acceptance_policy import native_model
         catalog = {"selected_model": "stale", "routes": [
             {"model": "retired", "available": False},
-            {"model": "admitted", "available": True},
+            {"model": "admitted", "available": True, "api_method": "catalog-credential"},
         ]}
-        with patch("cloud_acceptance_policy.subprocess.run") as run:
+        with tempfile.TemporaryDirectory() as temp, patch("cloud_acceptance_policy.subprocess.run") as run:
+            homes = [Path(temp) / side for side in ("local", "cloud")]
+            for home in homes:
+                home.mkdir()
+            env = {"JCODE_HOME": str(homes[0])}
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(catalog))
-            self.assertEqual(native_model("binary", {}), "admitted")
-            for routes in ([], [{"model": "retired", "available": False}]):
+            self.assertEqual(native_model("binary", env, homes[1:]), "admitted")
+            for home in homes:
+                self.assertEqual((home / "config.toml").read_text(),
+                                 '[providers."catalog-credential"]\nmetered_approved = true\n')
+            for routes in ([], [{"model": "retired", "available": False}],
+                           [{"model": "admitted", "available": True}]):
                 catalog["routes"] = routes
                 run.return_value = subprocess.CompletedProcess([], 0, json.dumps(catalog))
                 with self.assertRaises(ValueError):
-                    native_model("binary", {})
+                    native_model("binary", env, homes[1:])
 
     def test_isolated_homes_receive_required_directive_policy(self):
         from cloud_acceptance_tui import CloudTUI
@@ -59,7 +67,7 @@ class Reports(unittest.TestCase):
                 self.assertTrue(policy["phases"]["startup_effort_normalization"]["require_registry_approved"])
                 self.assertEqual(policy["phases"]["local_preferences"]["unapproved_primary"], "registry_primary")
                 self.assertTrue(policy["tiers"])
-                self.assertIn("metered_approved = true", (home / "config.toml").read_text())
+                self.assertFalse((home / "config.toml").exists(), "approval requires the live catalog")
 
     def test_workflow_installs_nondefault_acceptance_prerequisites(self):
         workflow = (SCRIPTS.parent / ".github/workflows/cloud-acceptance.yml").read_text()

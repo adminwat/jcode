@@ -125,11 +125,11 @@ export PATH="$W:$PATH"
 export JCODE_HOME=$W/local-home JCODE_CLOUD_TRANSPORT=cloud-transport JCODE_CLOUD_HOST_LABEL=laptop-e2e
 export "${MODEL_ENV[@]}"
 unset JCODE_SESSION_ID JCODE_SOCKET
-MODEL=$(python3 - "$(dirname "$0")" "$JCODE_BIN" <<'PY'
+MODEL=$(python3 - "$(dirname "$0")" "$JCODE_BIN" "$W/cloud-fs/home/.jcode" <<'PY'
 import os, sys
 sys.path.insert(0, sys.argv[1])
 from cloud_acceptance_policy import native_model
-print(native_model(sys.argv[2], os.environ))
+print(native_model(sys.argv[2], os.environ, (sys.argv[3],)))
 PY
 )
 printf -v MODEL_Q '%q' "$MODEL"

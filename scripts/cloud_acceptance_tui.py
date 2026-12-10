@@ -167,7 +167,8 @@ class CloudTUI:
             "JCODE_HARNESS_ENFORCEMENT": "0",
         }
         model = native_model(self.binary, dict(self.env, **model_env,
-                             JCODE_HOME=str(self.root / "local-home")))
+                             JCODE_HOME=str(self.root / "local-home")),
+                             (self.root / "cloud-home",))
         for key in ("host_key", "client_key"):
             run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.root / "ssh" / key)], env=self.env)
         (self.root / "ssh/authorized_keys").write_bytes((self.root / "ssh/client_key.pub").read_bytes())

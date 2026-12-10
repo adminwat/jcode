@@ -32,12 +32,10 @@ def provision(home):
         },
     })
     (home / "routing-policy.json").write_text(json.dumps(policy))
-    # Only the loopback fixture's native API credential profile is admitted.
-    (home / "config.toml").write_text('[providers.openai]\nmetered_approved = true\n')
     return policy
 
 
-def native_model(binary, env):
+def native_model(binary, env, destination_homes=()):
     # Catalog discovery alone has no session to admit. Every real turn uses the
     # strict policy above, including startup flagship and credential admission.
     catalog = subprocess.run(
@@ -47,9 +45,17 @@ def native_model(binary, env):
         capture_output=True, text=True, timeout=30,
     )
     routes = json.loads(catalog.stdout)["routes"]
-    model = next((route["model"] for route in routes if route.get("available") is True), None)
+    route = next((route for route in routes if route.get("available") is True), {})
+    model = route.get("model")
     if not isinstance(model, str) or not model.strip():
         raise ValueError("native provider catalog returned no primary model")
+    profile = route.get("api_method")
+    if not isinstance(profile, str) or not profile.strip():
+        raise ValueError("native provider catalog returned no credential profile")
+    # Billing admission compares the exact catalog API identity, not provider name.
+    config = f'[providers.{json.dumps(profile)}]\nmetered_approved = true\n'
+    for home in (env["JCODE_HOME"], *destination_homes):
+        (Path(home) / "config.toml").write_text(config)
     return model
 
 
