@@ -538,7 +538,8 @@ fn with_local_picker_policy_home<T>(f: impl FnOnce() -> T) -> T {
                 "tiers": {"test_parent": {"use_for": ["parent"]}},
                 "phases": {
                     "startup_phase": "planning", "effort": {"planning": "high"},
-                    "max_effort": "high", "effort_order": ["high"]
+                    "max_effort": "high", "effort_order": ["high"],
+                    "startup_effort_normalization": {"require_registry_approved": true}
                 }
             })
             .to_string(),
