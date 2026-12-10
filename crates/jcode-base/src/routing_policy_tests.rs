@@ -111,3 +111,71 @@ fn unreadable_policy_dir_fails_closed_instead_of_panicking() {
     }
     assert!(loaded.is_none());
 }
+
+fn compaction_block() -> Value {
+    serde_json::json!({"invariants": {"compaction": {
+        "working_trigger_ratio": {"persistent": 0.8, "stateless": 0.7},
+        "safety_ceiling_ratio": 0.9,
+        "min_reclaim_tokens": 8000,
+        "thrash": {"window_rounds": 12, "max_compactions_per_window": 2},
+        "progress_watchdog": {"max_nonprogress_rounds": 60, "max_nonprogress_wall_s": 3600,
+                              "refuse": ["broad_discovery"]}
+    }}})
+}
+
+#[test]
+fn compaction_policy_parses_the_complete_block() {
+    let p = CompactionPolicy::from_policy(&compaction_block()).unwrap();
+    assert_eq!(p.working_trigger("persistent"), Some(0.8));
+    assert_eq!(p.working_trigger("stateless"), Some(0.7));
+    assert_eq!(p.min_reclaim_tokens, 8000);
+    assert_eq!(p.max_nonprogress_wall, Duration::from_secs(3600));
+    assert_eq!(p.watchdog_refuse, vec!["broad_discovery".to_string()]);
+}
+
+#[test]
+fn every_missing_or_invalid_compaction_key_fails_closed() {
+    let cases: [Mutation; 8] = [
+        ("block", |v| {
+            v["invariants"]
+                .as_object_mut()
+                .unwrap()
+                .remove("compaction");
+        }),
+        ("stateless trigger", |v| {
+            v["invariants"]["compaction"]["working_trigger_ratio"]
+                .as_object_mut()
+                .unwrap()
+                .remove("stateless");
+        }),
+        ("ceiling below trigger", |v| {
+            v["invariants"]["compaction"]["safety_ceiling_ratio"] = 0.5.into();
+        }),
+        ("reclaim zero", |v| {
+            v["invariants"]["compaction"]["min_reclaim_tokens"] = 0.into();
+        }),
+        ("window <= max", |v| {
+            v["invariants"]["compaction"]["thrash"]["window_rounds"] = 2.into();
+        }),
+        ("rounds missing", |v| {
+            v["invariants"]["compaction"]["progress_watchdog"]
+                .as_object_mut()
+                .unwrap()
+                .remove("max_nonprogress_rounds");
+        }),
+        ("wall zero", |v| {
+            v["invariants"]["compaction"]["progress_watchdog"]["max_nonprogress_wall_s"] = 0.into();
+        }),
+        ("refuse empty", |v| {
+            v["invariants"]["compaction"]["progress_watchdog"]["refuse"] = serde_json::json!([]);
+        }),
+    ];
+    for (name, mutate) in cases {
+        let mut v = compaction_block();
+        mutate(&mut v);
+        assert!(
+            CompactionPolicy::from_policy(&v).is_err(),
+            "{name} must fail closed"
+        );
+    }
+}

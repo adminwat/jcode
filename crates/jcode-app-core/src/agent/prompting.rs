@@ -196,6 +196,10 @@ impl Agent {
             "Prompt prefix estimate: total={} tokens (system={} tools={})",
             prefix_tokens, system_tokens, tool_tokens
         ));
+        // Static across rounds, so the next round's headroom decision uses this measurement.
+        if let Ok(mut manager) = self.registry.compaction().try_write() {
+            manager.set_static_prefix_tokens(prefix_tokens);
+        }
     }
 
     pub(super) fn build_memory_prompt_nonblocking_shared(

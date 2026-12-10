@@ -189,6 +189,9 @@ pub struct CompactionManager {
     /// Working state attached verbatim to every summary (set by the agent).
     working_state: Option<jcode_compaction_core::WorkingState>,
 
+    /// Prefix-relative headroom state (policy `invariants.compaction`).
+    headroom: headroom::HeadroomState,
+
     /// Optional provider used for summarization requests instead of the
     /// session provider (e.g. a metered API-key model, so compaction does not
     /// draw from the throttled subscription bucket).
@@ -257,6 +260,7 @@ impl CompactionManager {
             file_mutations_since_last_compaction: 0,
             consecutive_zero_progress_compactions: 0,
             working_state: None,
+            headroom: headroom::HeadroomState::default(),
             observed_input_tokens: None,
             last_compaction: None,
             mode,
@@ -890,6 +894,13 @@ impl CompactionManager {
         let active = self.active_messages(all_messages);
         match self.mode {
             CompactionMode::Reactive => {
+                // Policy present: prefix-relative working headroom, reclaim floor and thrash
+                // breaker decide. Absent/invalid: fail closed to the legacy window ratio.
+                if let Some(fire) = self.headroom_decides(all_messages) {
+                    return self.pending_task.is_none()
+                        && fire
+                        && active.len() > RECENT_TURNS_TO_KEEP;
+                }
                 // Ratio of the model's runtime window only: an absolute token
                 // floor fired at 40% of a 1M window and at ~4% when misset.
                 self.pending_task.is_none()
@@ -1976,6 +1987,8 @@ fn pinned_root_prompt(all_messages: &[Message], compacted_count: usize) -> Vec<C
 
 #[path = "compaction_budget.rs"]
 mod budget;
+#[path = "compaction_headroom.rs"]
+mod headroom;
 #[path = "compaction_progress.rs"]
 mod progress;
 #[path = "compaction_transfer.rs"]

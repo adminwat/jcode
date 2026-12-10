@@ -961,12 +961,17 @@ impl Agent {
                     let discarded_oversized_native =
                         manager.discard_oversized_openai_native_compaction();
                     let messages = {
-                        let cwd = self.working_dir().map(str::to_string);
+                        let (cwd, sid) = (
+                            self.working_dir().map(str::to_string),
+                            self.session.id.clone(),
+                        );
                         let all_messages = self.session.provider_messages();
                         if self.provider.uses_jcode_compaction() {
+                            manager.set_transport(self.provider.transport().as_deref());
+                            manager.note_round();
                             if manager.should_compact_with(all_messages)
                                 && let Some(state) =
-                                    Self::working_state_snapshot(cwd.as_deref(), all_messages)
+                                    Self::working_state_snapshot(&sid, cwd.as_deref(), all_messages)
                             {
                                 manager.set_working_state(state);
                             }

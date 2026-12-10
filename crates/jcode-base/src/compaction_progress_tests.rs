@@ -76,8 +76,12 @@ fn working_state_survives_compaction_intact() {
         active_worktree_path: "/wt/x".into(),
         active_branch: "fix/y".into(),
         modified_files_stat: " a.rs | 2 +-".into(),
-        verified_facts: vec!["HEAD=abc".into()],
+        verified_facts: vec![
+            "HEAD=abc".into(),
+            "completed: cargo test -p x -> 5 passed".into(),
+        ],
         next_exact_edit_target: Some("a.rs".into()),
+        next_pending_step: Some("ship jcode PR".into()),
     };
     manager.set_working_state(state.clone());
     manager.hard_compact_with(&messages).unwrap();
@@ -87,6 +91,15 @@ fn working_state_survives_compaction_intact() {
     assert!(
         text.contains(&state.render()),
         "block carried verbatim: {text}"
+    );
+    // Post-compaction continuity: the resumed turn sees the next step and the completed checks.
+    assert!(
+        text.contains("- next_pending_step: ship jcode PR"),
+        "{text}"
+    );
+    assert!(
+        text.contains("completed: cargo test -p x -> 5 passed"),
+        "{text}"
     );
     assert_eq!(
         text.matches(jcode_compaction_core::WORKING_STATE_HEADER)

@@ -1194,11 +1194,7 @@ impl Registry {
 
         let harness_on = crate::harness::enabled();
         if harness_on
-            && let Err(reason) = crate::harness::admit_tool(
-                &ctx.session_id,
-                resolved_name,
-                std::time::Instant::now(),
-            )
+            && let Err(reason) = crate::harness_progress::admit_all(&ctx.session_id, resolved_name)
         {
             let mut fields =
                 Self::tool_lifecycle_fields("blocked", name, resolved_name, &input, &ctx);
@@ -1210,12 +1206,13 @@ impl Registry {
         let started_at = std::time::Instant::now();
         let mut result = tool.execute(input.clone(), ctx.clone()).await;
         if harness_on {
+            let now = crate::harness_progress::record_now(&ctx.session_id, resolved_name, &result);
             let message = result.as_ref().err().map(crate::util::format_error_chain);
             let reason = crate::harness::record_tool_outcome(
                 &ctx.session_id,
                 resolved_name,
                 message.as_deref().map_or(Ok(()), Err),
-                std::time::Instant::now(),
+                now,
             );
             if reason == Some(crate::resilience::RecoveryReason::UserActionRequired) {
                 result = result.map_err(|e| {
