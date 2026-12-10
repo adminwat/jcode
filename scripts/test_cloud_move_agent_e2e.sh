@@ -77,6 +77,7 @@ fail() { printf '  FAIL %s\n' "$*"; exit 1; }
 FAKE_LOG=$W/model.log FAKE_LABEL=model python3 - "$(dirname "$0")/fake_openai_server.py" "$W/port" > "$W/provider.log" 2>&1 <<'PY' &
 import http.server, pathlib, runpy, sys
 script, port_file = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(script).resolve().parent))
 original = http.server.HTTPServer.server_activate
 def activate(server):
     original(server)

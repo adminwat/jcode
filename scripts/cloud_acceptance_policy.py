@@ -1,10 +1,21 @@
 """Strict isolated policy projection shared by cloud acceptance clients."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def native_catalog_model():
+    # Project the same registry constant compiled into the native provider.
+    registry = ROOT / "crates/jcode-provider-core/src/models.rs"
+    models = re.findall(r'^pub const DEFAULT_OPENAI_MODEL: &str = "([^"\n]+)";',
+                        registry.read_text(), re.MULTILINE)
+    if len(models) != 1 or not models[0].strip():
+        raise ValueError("native model registry requires exactly one primary model")
+    return models[0]
 
 
 def provision(home):

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from cloud_acceptance_policy import native_catalog_model
 
 LOG = os.environ.get("FAKE_LOG", "")
 LABEL = os.environ.get("FAKE_LABEL", "model")
@@ -32,7 +33,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        body = json.dumps({"data": [{"id": "fake-model", "object": "model"}]}).encode()
+        body = json.dumps({"data": [{"id": native_catalog_model(), "object": "model"}]}).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))

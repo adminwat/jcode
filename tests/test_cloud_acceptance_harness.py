@@ -22,6 +22,16 @@ import fake_openai_server as provider
 
 
 class Reports(unittest.TestCase):
+    def test_native_catalog_projects_registry_and_rejects_missing_primary(self):
+        from cloud_acceptance_policy import native_catalog_model
+        with patch("cloud_acceptance_policy.Path.read_text", return_value=
+                   'pub const DEFAULT_OPENAI_MODEL: &str = "registry-primary";'):
+            self.assertEqual(native_catalog_model(), "registry-primary")
+        for source in ("", 'pub const DEFAULT_OPENAI_MODEL: &str = "";'):
+            with patch("cloud_acceptance_policy.Path.read_text", return_value=source):
+                with self.assertRaises(ValueError):
+                    native_catalog_model()
+
     def test_native_model_requires_available_catalog_route(self):
         from cloud_acceptance_policy import native_model
         catalog = {"selected_model": "stale", "routes": [
@@ -130,6 +140,13 @@ class Provider(unittest.TestCase):
         continuation = json.loads(self.request(messages, native=True))
         self.assertEqual(continuation["output"][0]["type"], "message")
         self.assertEqual(json.loads(Path(provider.LOG).read_text().splitlines()[-1])["messages"][-1]["role"], "tool")
+
+    def test_served_catalog_uses_registry_primary(self):
+        with patch.object(provider, "native_catalog_model", return_value="registry-primary"):
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.server.server_port}/v1/models", timeout=5) as response:
+                catalog = json.load(response)
+        self.assertEqual([model["id"] for model in catalog["data"]], ["registry-primary"])
 
     def test_todo_uses_real_tool_call_wire_shape(self):
         messages = [{"role": "user", "content": "[e2e:todo] [e2e:hold:abc] work"}]
