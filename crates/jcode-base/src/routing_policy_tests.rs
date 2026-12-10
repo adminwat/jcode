@@ -115,7 +115,9 @@ fn unreadable_policy_dir_fails_closed_instead_of_panicking() {
 fn compaction_block() -> Value {
     serde_json::json!({"invariants": {"compaction": {
         "working_trigger_ratio": {"persistent": 0.8, "stateless": 0.7},
-        "safety_ceiling_ratio": 0.9,
+            "safety_ceiling_ratio": 0.9,
+            "working_token_ceiling": 140000,
+            "deep_reclaim_target_tokens": 18000,
         "min_reclaim_tokens": 8000,
         "thrash": {"window_rounds": 12, "max_compactions_per_window": 2},
         "progress_watchdog": {"max_nonprogress_rounds": 60, "max_nonprogress_wall_s": 3600,
@@ -128,6 +130,8 @@ fn compaction_policy_parses_the_complete_block() {
     let p = CompactionPolicy::from_policy(&compaction_block()).unwrap();
     assert_eq!(p.working_trigger("persistent"), Some(0.8));
     assert_eq!(p.working_trigger("stateless"), Some(0.7));
+    assert_eq!(p.working_token_ceiling, 140000);
+    assert_eq!(p.deep_reclaim_target_tokens, 18000);
     assert_eq!(p.min_reclaim_tokens, 8000);
     assert_eq!(p.max_nonprogress_wall, Duration::from_secs(3600));
     assert_eq!(p.watchdog_refuse, vec!["broad_discovery".to_string()]);
@@ -135,7 +139,25 @@ fn compaction_policy_parses_the_complete_block() {
 
 #[test]
 fn every_missing_or_invalid_compaction_key_fails_closed() {
-    let cases: [Mutation; 8] = [
+    let cases: [Mutation; 12] = [
+        ("working ceiling missing", |v| {
+            v["invariants"]["compaction"]
+                .as_object_mut()
+                .unwrap()
+                .remove("working_token_ceiling");
+        }),
+        ("working ceiling zero", |v| {
+            v["invariants"]["compaction"]["working_token_ceiling"] = 0.into();
+        }),
+        ("deep target missing", |v| {
+            v["invariants"]["compaction"]
+                .as_object_mut()
+                .unwrap()
+                .remove("deep_reclaim_target_tokens");
+        }),
+        ("deep target at ceiling", |v| {
+            v["invariants"]["compaction"]["deep_reclaim_target_tokens"] = 140000.into();
+        }),
         ("block", |v| {
             v["invariants"]
                 .as_object_mut()

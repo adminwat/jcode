@@ -42,6 +42,71 @@ pub fn picker_startup_priority(
     })
 }
 
+/// Reconcile persisted preferences before any managed startup selects a model.
+pub fn reconcile_startup_provider(
+    provider: &dyn Provider,
+    requested: Option<&str>,
+) -> anyhow::Result<()> {
+    use super::turn_failover::best_fit_router::Policy;
+    use crate::provider::RouteSelection;
+    let policy =
+        Policy::load().ok_or_else(|| anyhow::anyhow!("missing or invalid routing policy"))?;
+    let event = policy.reconciliation_event().map_err(anyhow::Error::msg)?;
+    let routes = provider.model_routes();
+    let priority = picker_startup_priority(&routes).map_err(anyhow::Error::msg)?;
+    let approved: Vec<_> = routes
+        .iter()
+        .filter(|route| crate::auth::lifecycle::is_registry_flagship(route, &routes))
+        .collect();
+    let matches = |route: &&crate::provider::ModelRoute, model: &str| {
+        route.model == model || RouteSelection::from_model_route(route).routed_model_spec() == model
+    };
+    let primary = priority
+        .ranked_routes
+        .first()
+        .and_then(|(model, provider, method)| {
+            approved.iter().copied().find(|route| {
+                &route.model == model && &route.provider == provider && &route.api_method == method
+            })
+        })
+        .ok_or_else(|| anyhow::anyhow!("registry has no approved primary route"))?;
+    let current = provider.model();
+    let selected = if let Some(requested) = requested {
+        approved
+            .iter()
+            .copied()
+            .find(|route| matches(route, requested))
+            .ok_or_else(|| {
+                anyhow::anyhow!("requested model is not registry approved: {requested}")
+            })?
+    } else {
+        approved
+            .iter()
+            .copied()
+            .find(|route| matches(route, &current))
+            .unwrap_or(primary)
+    };
+    let primary_spec = RouteSelection::from_model_route(primary).routed_model_spec();
+    let changed = crate::config::Config::reconcile_model_preferences(
+        &primary_spec,
+        &primary.provider,
+        |model| approved.iter().any(|route| matches(route, model)),
+    )?;
+    if requested.is_some() || !matches(&selected, &current) {
+        provider.set_route_selection(&RouteSelection::from_model_route(selected))?;
+    }
+    if !changed.is_empty() || current != selected.model {
+        crate::routing_policy::telemetry(
+            "routing",
+            serde_json::json!({
+                "event": event, "fields": changed,
+                "previous_model": current, "model": selected.model,
+            }),
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn picker_policy_revision() -> (Option<String>, Vec<String>) {
     use super::turn_failover::best_fit_router::{approved_profiles, policy_path};
     let mut approved: Vec<_> = approved_profiles().into_iter().collect();
@@ -122,6 +187,10 @@ async fn refresh_periodically(provider: Weak<dyn Provider>) {
         Bus::global().publish_models_updated();
     }
 }
+
+#[cfg(test)]
+#[path = "model_refresh_startup_tests.rs"]
+mod startup_tests;
 
 #[cfg(test)]
 mod tests {

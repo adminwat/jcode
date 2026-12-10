@@ -143,10 +143,65 @@ fn test_smoke_test_server_protocol_uses_fresh_connection_after_ping() {
             .get_mut()
             .write_all(b"{\"type\":\"ack\",\"id\":2}\n")
             .expect("write subscribe ack");
+        line.clear();
+        second.read_line(&mut line).expect("read catalog request");
+        assert!(line.contains("\"type\":\"get_model_catalog\""));
+        second.get_mut().write_all(
+            b"{\"type\":\"available_models_updated\",\"provider_model\":\"approved\",\"picker_policy\":{\"effort\":\"registry-effort\",\"ranked_routes\":[[\"approved\",\"provider\",\"method\"]]}}\n"
+        ).expect("write admitted picker catalog");
     });
 
     smoke_test_server_protocol(&socket_path, "/tmp").expect("smoke test protocol succeeds");
     server.join().expect("server thread join");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_smoke_test_catalog_rejects_missing_policy_and_unapproved_startup() {
+    use std::os::unix::net::UnixStream;
+    for reply in [
+        serde_json::json!({"type":"available_models_updated", "provider_model":"approved"}),
+        serde_json::json!({"type":"available_models_updated", "provider_model":"retired",
+            "picker_policy":{"ranked_routes":[["approved","provider","method"]]}}),
+        serde_json::json!({"type":"error", "id":3, "message":"invalid policy"}),
+    ] {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server
+            .write_all((reply.to_string() + "\n").as_bytes())
+            .unwrap();
+        let error = smoke_test_server_request(
+            &mut BufReader::new(client),
+            &serde_json::json!({"type":"get_model_catalog", "id":3}),
+            SmokeTestReplyKind::ModelCatalog,
+            3,
+        )
+        .expect_err("missing admission must fail closed");
+        assert!(error.to_string().contains("server smoke test"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_smoke_test_rejects_warning_before_success() {
+    use std::os::unix::net::UnixStream;
+    for warning in [
+        serde_json::json!({"type":"startup_warning", "message":"invalid picker"}),
+        serde_json::json!({"type":"warning", "message":"retired preference"}),
+        serde_json::json!({"level":"warn", "message":"startup banner"}),
+        serde_json::json!({"warnings":["startup banner"]}),
+    ] {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        writeln!(server, "{warning}").unwrap();
+        writeln!(server, "{{\"type\":\"pong\",\"id\":1}}").unwrap();
+        let error = smoke_test_server_request(
+            &mut BufReader::new(client),
+            &serde_json::json!({"type":"ping", "id":1}),
+            SmokeTestReplyKind::Pong,
+            1,
+        )
+        .expect_err("startup warnings must prevent success");
+        assert!(error.to_string().contains("startup warning"), "{error}");
+    }
 }
 
 #[test]
@@ -905,4 +960,19 @@ fn repair_never_downgrades_when_stable_is_older() {
             Some(shared_new),
         );
     });
+}
+#[cfg(unix)]
+#[test]
+fn test_smoke_test_startup_output_rejects_warning_banners() {
+    for output in [
+        "warning: invalid policy",
+        "[WARN] startup",
+        "[ERROR] picker",
+        "error: admission",
+        "\u{1b}[33mstartup",
+        "\u{1b}[31mpicker",
+    ] {
+        assert!(smoke_test_startup_output(output).is_err(), "{output:?}");
+    }
+    assert!(smoke_test_startup_output("Using provider\npong 1\nack 2\n").is_ok());
 }

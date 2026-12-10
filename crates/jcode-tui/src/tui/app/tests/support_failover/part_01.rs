@@ -537,8 +537,13 @@ fn with_local_picker_policy_home<T>(f: impl FnOnce() -> T) -> T {
             serde_json::json!({
                 "tiers": {"test_parent": {"use_for": ["parent"]}},
                 "phases": {
-                    "startup_phase": "planning", "effort": {"planning": "high"},
+                    "startup_phase": "planning", "classify": {"planning": {"effort": "high"}},
                     "max_effort": "high", "effort_order": ["high"],
+                    "local_preferences": {
+                        "unapproved_primary": "registry_primary",
+                        "unapproved_background": "clear",
+                        "telemetry_event": "model_preferences_reconciled"
+                    },
                     "startup_effort_normalization": {"require_registry_approved": true}
                 }
             })

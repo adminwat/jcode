@@ -7,6 +7,7 @@ fn inputs() -> HeadroomInputs {
         budget: 200_000,
         reclaimable_tokens: 50_000,
         working_trigger: 0.8,
+        working_token_ceiling: 120000,
         safety_ceiling: 0.9,
         min_reclaim_tokens: 8_000,
         thrash_open: false,
@@ -100,4 +101,14 @@ fn thrash_window_counts_only_recent_compactions() {
         !thrash_open(&[40, 48], 50, 12, 0),
         "max 0 disables the breaker"
     );
+}
+#[test]
+fn conversational_ceiling_preserves_prefix_and_allows_full_working_window() {
+    let mut input = inputs();
+    input.budget = 1_000_000;
+    input.working_token_ceiling = 140_000;
+    input.active_tokens = input.static_prefix_tokens + 139_999;
+    assert_eq!(decide(input), HeadroomDecision::Hold);
+    input.active_tokens += 1;
+    assert_eq!(decide(input), HeadroomDecision::Working);
 }

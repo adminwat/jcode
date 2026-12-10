@@ -246,7 +246,15 @@ fn model_prefetch_hydrates_capabilities_with_existing_model_names() {
             drop(writer);
             let mut bytes = Vec::new();
             peer.read_to_end(&mut bytes).await.unwrap();
-            let event: crate::protocol::ServerEvent = serde_json::from_slice(&bytes).unwrap();
+            let mut events = std::io::Cursor::new(bytes).lines();
+            let event: crate::protocol::ServerEvent =
+                serde_json::from_str(&events.next().unwrap().unwrap()).unwrap();
+            let catalog: crate::protocol::ServerEvent =
+                serde_json::from_str(&events.next().unwrap().unwrap()).unwrap();
+            assert!(matches!(
+                catalog,
+                crate::protocol::ServerEvent::AvailableModelsUpdated { .. }
+            ));
             let crate::protocol::ServerEvent::History {
                 available_service_tiers,
                 ..

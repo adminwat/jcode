@@ -17,7 +17,9 @@ fn msg(chars: usize) -> Message {
 fn policy(min_reclaim: u64) -> serde_json::Value {
     serde_json::json!({"invariants": {"compaction": {
         "working_trigger_ratio": {"persistent": 0.8, "stateless": 0.7},
-        "safety_ceiling_ratio": 0.9,
+            "safety_ceiling_ratio": 0.9,
+            "working_token_ceiling": 140000,
+            "deep_reclaim_target_tokens": 18000,
         "min_reclaim_tokens": min_reclaim,
         "thrash": {"window_rounds": 12, "max_compactions_per_window": 2},
         "progress_watchdog": {"max_nonprogress_rounds": 60, "max_nonprogress_wall_s": 3600,

@@ -23,9 +23,7 @@ use crate::external_auth::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum ProviderChoice {
     Jcode,
-    /// Native Claude (Anthropic OAuth/API). `claude-subprocess` is kept as a
-    /// hidden alias for old scripts; the Claude Code CLI subprocess transport
-    /// has been removed.
+    /// Native Claude (OAuth/API), with a compatibility alias for old scripts.
     #[value(alias = "claude-subprocess")]
     Claude,
     #[value(alias = "claude-api", alias = "anthropic-key", alias = "claude-key")]
@@ -107,9 +105,7 @@ pub enum ProviderChoice {
         alias = "meta-ai"
     )]
     MetaMuse,
-    /// Native Muse subscription (experimental opt-in device flow). Distinct
-    /// from `MetaMuse`, which is the pay-as-you-go Model API key path; no local
-    /// Muse installation is required.
+    /// Native Muse subscription device flow, distinct from the `MetaMuse` API key path.
     #[value(name = "muse-subscription", alias = "muse-sub")]
     MuseSubscription,
     #[value(alias = "celeris-ai", alias = "celeris1", alias = "celeris-1")]
@@ -1901,7 +1897,8 @@ async fn init_provider_with_model_policy(
         })?;
     }
 
-    if std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+    if crate::routing_policy::policy_path().is_none()
+        && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
         && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
         && model.is_none()
         && let Some(profile) = profile_for_choice(choice)
@@ -1915,7 +1912,9 @@ async fn init_provider_with_model_policy(
         ));
     }
 
-    if let Some(model_name) = model {
+    if crate::routing_policy::policy_path().is_some() {
+        crate::server::reconcile_startup_provider(provider.as_ref(), model)?;
+    } else if let Some(model_name) = model {
         if let Err(e) = provider.set_model(model_name) {
             if strict_model {
                 anyhow::bail!("Failed to select model '{model_name}': {e}");

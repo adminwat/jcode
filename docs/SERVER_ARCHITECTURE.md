@@ -6,6 +6,12 @@ See also:
 - [`SWARM_ARCHITECTURE.md`](./SWARM_ARCHITECTURE.md)
 - [`MULTI_SESSION_CLIENT_ARCHITECTURE.md`](./MULTI_SESSION_CLIENT_ARCHITECTURE.md)
 
+## Registry policy and reload acceptance
+
+Startup routing, model catalog picker policy, and failover selection consume the canonical routing policy effort ladder. Missing or invalid admission and local-preference policy fails closed. Startup and catalog refresh reconcile persisted model preferences against registry admission, replacing unapproved primary preferences with the registry primary and clearing unapproved background preferences while preserving unrelated settings. Reconciliation emits the policy-defined telemetry event.
+
+Reload acceptance checks ping, subscription acknowledgement, registry-approved catalog selection, and rejects warning/error protocol responses and startup stderr banners. Conversational compaction uses the policy's prefix-relative working-token ceiling and deep-reclaim target, preserving the static prompt prefix and retaining the context safety ceiling.
+
 ## Overview
 
 jcode uses a **single-server, multi-client** architecture. One server process

@@ -2,6 +2,10 @@ use super::*;
 use crate::storage::jcode_dir;
 use std::path::PathBuf;
 
+#[cfg(test)]
+#[path = "config_reconciliation_tests.rs"]
+mod reconciliation_tests;
+
 type TrustedExternalAuthKey = (
     Option<PathBuf>,
     Option<std::time::SystemTime>,
@@ -167,6 +171,47 @@ impl Config {
             crate::logging::error(&format!("Could not sync account order: {error}"));
         }
         Ok(())
+    }
+
+    /// Repair persisted model preferences without importing environment overrides.
+    /// Invalid background overrides are cleared, never promoted onto a paid primary.
+    pub fn reconcile_model_preferences(
+        primary: &str,
+        provider: &str,
+        approved: impl Fn(&str) -> bool,
+    ) -> anyhow::Result<Vec<String>> {
+        anyhow::ensure!(
+            !primary.is_empty() && approved(primary),
+            "unapproved primary route"
+        );
+        let mut cfg = Self::load_for_update()?;
+        let mut changed = Vec::new();
+        if cfg
+            .provider
+            .default_model
+            .as_deref()
+            .is_some_and(|m| !approved(m))
+        {
+            cfg.provider.default_model = Some(primary.to_owned());
+            cfg.provider.default_provider = Some(provider.to_owned());
+            changed.push("provider.default_model".to_owned());
+        }
+        for (field, value) in [
+            ("agents.swarm_model", &mut cfg.agents.swarm_model),
+            ("agents.memory_model", &mut cfg.agents.memory_model),
+            ("autoreview.model", &mut cfg.autoreview.model),
+            ("autojudge.model", &mut cfg.autojudge.model),
+            ("ambient.model", &mut cfg.ambient.model),
+        ] {
+            if value.as_deref().is_some_and(|m| !approved(m)) {
+                *value = None;
+                changed.push(field.to_owned());
+            }
+        }
+        if !changed.is_empty() {
+            cfg.save()?;
+        }
+        Ok(changed)
     }
 
     /// Update just the default provider in the config file.

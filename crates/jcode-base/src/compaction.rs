@@ -1557,6 +1557,9 @@ impl CompactionManager {
             ));
         }
 
+        let deep_reclaim_target = crate::routing_policy::CompactionPolicy::load()
+            .map_err(|reason| format!("Compaction policy unavailable: {reason}"))?
+            .deep_reclaim_target_tokens;
         let pre_tokens = self.effective_token_count_with(all_messages) as u64;
         self.log_compaction_state("hard_compact_start", "hard_compact", all_messages);
         let active_char_counts: Vec<usize> = active.iter().map(message_char_count).collect();
@@ -1574,7 +1577,7 @@ impl CompactionManager {
 
             if cutoff > 0 {
                 let remaining_tokens = remaining_suffix_chars[cutoff] / CHARS_PER_TOKEN;
-                if remaining_tokens <= self.token_budget {
+                if remaining_tokens <= deep_reclaim_target.min(self.token_budget) {
                     break;
                 }
             }

@@ -1,5 +1,22 @@
 use super::*;
 
+#[derive(Debug, Serialize)]
+struct ModelListReport {
+    provider: String,
+    selected_model: String,
+    models: Vec<String>,
+    routes: Vec<ModelListRouteReport>,
+}
+
+#[derive(Debug, Serialize)]
+struct ModelListRouteReport {
+    provider: String,
+    model: String,
+    method: String,
+    api_method: String,
+    available: bool,
+}
+
 pub async fn run_model_command(
     choice: &super::super::provider_init::ProviderChoice,
     model: Option<&str>,
@@ -45,6 +62,7 @@ pub async fn run_model_command(
                     provider: cli_route_provider_display(&route.provider, &route.api_method),
                     model: route.model.clone(),
                     method: cli_api_method_display(&route.api_method),
+                    api_method: route.api_method.clone(),
                     available: route.available,
                 })
                 .collect(),
@@ -67,3 +85,7 @@ pub async fn run_model_command(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "model_listing_tests.rs"]
+mod tests;

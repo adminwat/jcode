@@ -67,8 +67,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$W/local-home" "$W/cloud-fs/home" "$W/cloud-fs/repo"
 mkdir -p "$W/cloud-fs/home/.jcode"
-cp "$(dirname "$0")/../tests/fixtures/directive-policy.json" "$W/local-home/routing-policy.json"
-cp "$(dirname "$0")/../tests/fixtures/directive-policy.json" "$W/cloud-fs/home/.jcode/routing-policy.json"
+python3 "$(dirname "$0")/cloud_acceptance_policy.py" "$W/local-home" "$W/cloud-fs/home/.jcode"
 
 pass() { printf '  PASS %s\n' "$*"; }
 fail() { printf '  FAIL %s\n' "$*"; exit 1; }
@@ -78,6 +77,7 @@ fail() { printf '  FAIL %s\n' "$*"; exit 1; }
 FAKE_LOG=$W/model.log FAKE_LABEL=model python3 - "$(dirname "$0")/fake_openai_server.py" "$W/port" > "$W/provider.log" 2>&1 <<'PY' &
 import http.server, pathlib, runpy, sys
 script, port_file = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(script).resolve().parent))
 original = http.server.HTTPServer.server_activate
 def activate(server):
     original(server)
@@ -95,7 +95,7 @@ done
 [[ -s "$W/port" ]] || fail "provider startup timed out"
 PORT=$(cat "$W/port")
 
-MODEL_ENV=("JCODE_OPENAI_COMPAT_API_BASE=http://127.0.0.1:$PORT/v1" OPENAI_COMPAT_API_KEY=x JCODE_OPENAI_COMPAT_DEFAULT_MODEL=fake-model JCODE_NO_TELEMETRY=1 JCODE_NO_AUTO_UPDATE=1)
+MODEL_ENV=("JCODE_OPENAI_API_BASE=http://127.0.0.1:$PORT/v1" OPENAI_API_KEY=x JCODE_NO_TELEMETRY=1 JCODE_NO_AUTO_UPDATE=1)
 
 {
   printf '#!/usr/bin/env bash\n'
@@ -113,8 +113,8 @@ exec bwrap --die-with-parent \
   --setenv JCODE_RUNTIME_DIR /home/cloud/runtime --setenv XDG_RUNTIME_DIR /home/cloud/runtime \
   --setenv JCODE_TEST_WORKSPACE "$WORKSPACE" \
   --setenv JCODE_NO_AUTO_UPDATE 1 --setenv JCODE_NON_INTERACTIVE 1 --setenv JCODE_NO_TELEMETRY 1 \
-  --setenv JCODE_OPENAI_COMPAT_API_BASE "http://127.0.0.1:$MODEL_PORT/v1" \
-  --setenv OPENAI_COMPAT_API_KEY x --setenv JCODE_OPENAI_COMPAT_DEFAULT_MODEL fake-model \
+  --setenv JCODE_OPENAI_API_BASE "http://127.0.0.1:$MODEL_PORT/v1" \
+  --setenv OPENAI_API_KEY x \
   --unshare-pid --unshare-ipc --unshare-uts --hostname cloud-e2e \
   bash -c "$1"
 EOF
@@ -125,7 +125,15 @@ export PATH="$W:$PATH"
 export JCODE_HOME=$W/local-home JCODE_CLOUD_TRANSPORT=cloud-transport JCODE_CLOUD_HOST_LABEL=laptop-e2e
 export "${MODEL_ENV[@]}"
 unset JCODE_SESSION_ID JCODE_SOCKET
-RUN=(timeout --kill-after=5s 90s "$JCODE_BIN" --no-update --no-selfdev --provider openai-compatible --model fake-model)
+MODEL=$(python3 - "$(dirname "$0")" "$JCODE_BIN" "$W/cloud-fs/home/.jcode" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from cloud_acceptance_policy import native_model
+print(native_model(sys.argv[2], os.environ, (sys.argv[3],)))
+PY
+)
+printf -v MODEL_Q '%q' "$MODEL"
+RUN=(timeout --kill-after=5s 90s "$JCODE_BIN" --no-update --no-selfdev --provider openai-api --model "$MODEL")
 CLOUD() { timeout --kill-after=5s 90s "$W/cloud-transport" "$1"; }
 
 mkdir -p "$REPO"; cd "$REPO"; git init -q -b main
@@ -155,7 +163,7 @@ fi
 [[ $(wc -l < "$W/model.log") == "$REQS_BEFORE" ]] || fail "blocked run contacted provider"
 
 echo "== cloud turn (continues the same conversation)"
-CLOUD "cd $REPO_Q && jcode --no-update --no-selfdev --provider openai-compatible --model fake-model --resume $SID run --json 'continue the task'" > "$W/t2.json"
+CLOUD "cd $REPO_Q && jcode --no-update --no-selfdev --provider openai-api --model $MODEL_Q --resume $SID run --json 'continue the task'" > "$W/t2.json"
 if grep -q 'saw_cloud_notice=True' "$W/t2.json"; then
   pass "cloud model saw the migration notice"
 else

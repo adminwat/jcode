@@ -60,7 +60,8 @@ pub struct ModelPickerPolicy {
 impl ModelPickerPolicy {
     pub fn is_valid(&self) -> bool {
         let mut seen = std::collections::HashSet::new();
-        matches!(self.effort.as_str(), "high" | "xhigh" | "max")
+        !self.effort.trim().is_empty()
+            && !self.effort.chars().any(char::is_control)
             && self.ranked_routes.iter().all(|route| {
                 [&route.0, &route.1, &route.2]
                     .iter()
