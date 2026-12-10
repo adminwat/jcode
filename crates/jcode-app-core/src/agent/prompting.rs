@@ -71,6 +71,11 @@ impl Agent {
             return Ok(());
         }
 
+        // Context-only hooks do not override the existing startup selection.
+        if routing.model.is_none() && routing.effort.is_none() {
+            return Ok(());
+        }
+
         let model = routing
             .model
             .ok_or_else(|| anyhow::anyhow!("startup routing requires a model"))?;
@@ -343,10 +348,11 @@ mod tests {
         }
     }
 
+    include!("prompting_tests.rs");
+
     #[tokio::test]
     async fn startup_routing_rejects_incomplete_route_before_mutation() {
         for routing in [
-            crate::hooks::StartupRouting::default(),
             crate::hooks::StartupRouting {
                 model: Some("policy-model".into()),
                 effort: None,

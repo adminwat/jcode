@@ -53,12 +53,19 @@ async fn turn_system_reminder_does_not_change_the_system_prompt() {
     let provider: Arc<dyn Provider> = Arc::new(capture);
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
+    let initial_model = agent.provider.model();
+    let initial_generation = agent.provider_model_selection_generation();
 
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     agent
         .run_once_streaming_mpsc("first", Vec::new(), None, tx.clone())
         .await
         .expect("plain turn");
+    assert_eq!(agent.provider.model(), initial_model);
+    assert_eq!(
+        agent.provider_model_selection_generation(),
+        initial_generation
+    );
     agent
         .run_once_streaming_mpsc(
             "DM from fox: hello",
