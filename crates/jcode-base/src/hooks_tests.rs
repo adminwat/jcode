@@ -819,6 +819,27 @@ async fn startup_context_hook_returns_context_and_startup_routing() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn startup_context_accepts_registry_normalized_no_effort() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let hook = write_executable_script(
+        temp.path(),
+        "no-effort.sh",
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"startup_context\",\"additionalContext\":\"ready\",\"startupRouting\":{\"model\":\"registry-target\",\"effort\":null}}}'\n",
+    );
+    let (context, routing) = run_startup_context(
+        &HookEvent::new("startup_context"),
+        &[hook.to_string_lossy().into_owned()],
+    )
+    .await
+    .expect("explicit null is the registry no-tier normalization");
+    assert_eq!(context, "ready");
+    assert_eq!(routing.model.as_deref(), Some("registry-target"));
+    assert_eq!(routing.effort, None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn startup_context_rejects_malformed_explicit_routes() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");

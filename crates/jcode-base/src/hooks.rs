@@ -874,7 +874,11 @@ pub async fn run_startup_context(
             };
             routing = StartupRouting {
                 model: Some(field("model")?),
-                effort: Some(field("effort")?),
+                // The registry's no-tier normalization emits explicit null, not a missing key.
+                effort: match route.get("effort") {
+                    Some(serde_json::Value::Null) => None,
+                    _ => Some(field("effort")?),
+                },
             };
         }
     }
