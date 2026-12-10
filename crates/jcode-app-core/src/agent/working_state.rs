@@ -42,24 +42,53 @@ fn last_edit_target(all_messages: &[Message]) -> Option<String> {
         })
 }
 
+/// Next unfinished plan step (first in_progress, else first pending) and the completed steps,
+/// read from the session's persisted todos so a resumed turn continues instead of re-verifying.
+pub(super) fn plan_continuity(session_id: &str) -> (Option<String>, Vec<String>) {
+    let todos = match crate::todo::load_todos(session_id) {
+        Ok(todos) => todos,
+        Err(err) => {
+            logging::warn(&format!("[compaction] working_state todos: {err}"));
+            return (None, Vec::new());
+        }
+    };
+    let next = ["in_progress", "pending"].iter().find_map(|status| {
+        todos
+            .iter()
+            .find(|t| t.status == *status)
+            .map(|t| t.content.clone())
+    });
+    let done = todos
+        .iter()
+        .filter(|t| t.status == "completed")
+        .map(|t| format!("completed: {}", t.content))
+        .collect();
+    (next, done)
+}
+
 impl Agent {
     /// Worktree, branch, diff stat and HEAD read live from git in the session
-    /// cwd, plus the last edit target. None outside a git checkout.
+    /// cwd, plus the last edit target and the plan's next step. None outside a git checkout.
     pub(super) fn working_state_snapshot(
+        session_id: &str,
         cwd: Option<&str>,
         all_messages: &[Message],
     ) -> Option<crate::compaction::WorkingState> {
         let cwd = cwd?;
         let root = git_out(cwd, &["rev-parse", "--show-toplevel"])?;
         let field = |args: &[&str]| git_out(cwd, args).unwrap_or_else(|| "(unavailable)".into());
+        let (next_pending_step, completed) = plan_continuity(session_id);
+        let mut verified_facts = vec![format!(
+            "HEAD={} (git rev-parse at compaction)",
+            field(&["rev-parse", "HEAD"])
+        )];
+        verified_facts.extend(completed);
         Some(crate::compaction::WorkingState {
             active_branch: field(&["branch", "--show-current"]),
             modified_files_stat: field(&["diff", "--stat", "HEAD"]),
-            verified_facts: vec![format!(
-                "HEAD={} (git rev-parse at compaction)",
-                field(&["rev-parse", "HEAD"])
-            )],
+            verified_facts,
             next_exact_edit_target: last_edit_target(all_messages),
+            next_pending_step,
             active_worktree_path: root,
         })
     }

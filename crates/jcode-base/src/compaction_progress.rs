@@ -24,6 +24,7 @@ impl CompactionManager {
 
     /// Book-keeping after any applied compaction.
     pub(super) fn record_compaction_progress(&mut self) {
+        self.record_headroom_compaction();
         if self.file_mutations_since_last_compaction == 0 {
             self.consecutive_zero_progress_compactions += 1;
         } else {

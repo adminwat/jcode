@@ -237,6 +237,109 @@ impl TransportPolicy {
     }
 }
 
+/// `invariants.compaction`: client-side context lifecycle. Read on every compaction decision and
+/// every watchdog check, so an edited policy applies without a restart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompactionPolicy {
+    /// Working-headroom trigger per transport class (`persistent`, `stateless`).
+    pub working_trigger_ratio: std::collections::BTreeMap<String, f32>,
+    /// Total-usage bound: auto-compaction always fires at or above it.
+    pub safety_ceiling_ratio: f32,
+    /// A compaction summarizing fewer tokens than this is low-yield and does not fire.
+    pub min_reclaim_tokens: usize,
+    /// Thrash breaker: this many applied compactions inside `thrash_window_rounds` trip it.
+    pub max_compactions_per_window: usize,
+    pub thrash_window_rounds: usize,
+    /// Forward-progress watchdog bounds.
+    pub max_nonprogress_rounds: usize,
+    pub max_nonprogress_wall: Duration,
+    /// Capability classes refused while the watchdog is tripped.
+    pub watchdog_refuse: Vec<String>,
+}
+
+impl CompactionPolicy {
+    /// Parse `invariants.compaction`. Every key is required; `Err` names the first bad key and
+    /// callers fail closed to legacy behavior instead of inventing a default.
+    pub fn from_policy(policy: &Value) -> Result<Self, String> {
+        let c = policy
+            .pointer("/invariants/compaction")
+            .ok_or("invariants.compaction missing")?;
+        let ratio = |v: Option<&Value>, key: &str| -> Result<f32, String> {
+            v.and_then(Value::as_f64)
+                .filter(|r| *r > 0.0 && *r < 1.0)
+                .map(|r| r as f32)
+                .ok_or(format!("invariants.compaction.{key} must be in (0,1)"))
+        };
+        let count = |ptr: &str| -> Result<u64, String> {
+            c.pointer(ptr)
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0)
+                .ok_or(format!(
+                    "invariants.compaction{} must be a positive integer",
+                    ptr.replace('/', ".")
+                ))
+        };
+        let mut working_trigger_ratio = std::collections::BTreeMap::new();
+        for name in ["persistent", "stateless"] {
+            let key = format!("working_trigger_ratio.{name}");
+            let r = ratio(c.pointer(&format!("/working_trigger_ratio/{name}")), &key)?;
+            working_trigger_ratio.insert(name.to_string(), r);
+        }
+        let safety_ceiling_ratio = ratio(c.get("safety_ceiling_ratio"), "safety_ceiling_ratio")?;
+        if working_trigger_ratio
+            .values()
+            .any(|r| *r >= safety_ceiling_ratio)
+        {
+            return Err(
+                "invariants.compaction.safety_ceiling_ratio must exceed every working trigger"
+                    .into(),
+            );
+        }
+        let max_compactions_per_window = count("/thrash/max_compactions_per_window")? as usize;
+        let thrash_window_rounds = count("/thrash/window_rounds")? as usize;
+        if thrash_window_rounds <= max_compactions_per_window {
+            return Err(
+                "invariants.compaction.thrash.window_rounds must exceed max_compactions_per_window"
+                    .into(),
+            );
+        }
+        let watchdog_refuse: Vec<String> = c
+            .pointer("/progress_watchdog/refuse")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .ok_or("invariants.compaction.progress_watchdog.refuse must name capability classes")?;
+        Ok(Self {
+            working_trigger_ratio,
+            safety_ceiling_ratio,
+            min_reclaim_tokens: count("/min_reclaim_tokens")? as usize,
+            max_compactions_per_window,
+            thrash_window_rounds,
+            max_nonprogress_rounds: count("/progress_watchdog/max_nonprogress_rounds")? as usize,
+            max_nonprogress_wall: Duration::from_secs(count(
+                "/progress_watchdog/max_nonprogress_wall_s",
+            )?),
+            watchdog_refuse,
+        })
+    }
+
+    /// Load from the active policy. `Err` carries why the compaction block is unusable.
+    pub fn load() -> Result<Self, String> {
+        let policy = load_raw().ok_or("routing-policy.json not found or invalid")?;
+        Self::from_policy(&policy)
+    }
+
+    /// Working trigger for a transport class; `persistent` or `stateless`.
+    pub fn working_trigger(&self, transport_class: &str) -> Option<f32> {
+        self.working_trigger_ratio.get(transport_class).copied()
+    }
+}
+
 #[cfg(test)]
 #[path = "routing_policy_tests.rs"]
 mod tests;

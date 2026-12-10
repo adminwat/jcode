@@ -32,6 +32,7 @@ pub mod build;
 pub mod catchup;
 pub mod channel;
 pub mod harness;
+pub mod harness_progress;
 pub use jcode_base::external_auth;
 pub mod agents_status;
 pub mod mission;

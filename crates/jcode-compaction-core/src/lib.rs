@@ -2,6 +2,8 @@ use jcode_message_types::{ContentBlock, Message, Role};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
+pub mod headroom;
+
 /// Default token budget (200k tokens - matches Claude's actual context limit)
 pub const DEFAULT_TOKEN_BUDGET: usize = 200_000;
 
@@ -1113,6 +1115,8 @@ pub struct WorkingState {
     pub modified_files_stat: String,
     pub verified_facts: Vec<String>,
     pub next_exact_edit_target: Option<String>,
+    /// First unfinished plan step: the resumed turn executes it instead of re-verifying.
+    pub next_pending_step: Option<String>,
 }
 
 pub const WORKING_STATE_HEADER: &str = "## WorkingState (machine-verified at compaction)";
@@ -1134,6 +1138,9 @@ impl WorkingState {
         }
         if let Some(target) = &self.next_exact_edit_target {
             out.push_str(&format!("- next_exact_edit_target: {target}\n"));
+        }
+        if let Some(step) = &self.next_pending_step {
+            out.push_str(&format!("- next_pending_step: {step} (execute this next; completed items above are done, do not re-verify them)\n"));
         }
         out
     }
