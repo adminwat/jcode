@@ -46,8 +46,8 @@ impl ManagedBoundary {
                 break;
             }
             if start.elapsed() >= Duration::from_millis(2500) {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.kill()?;
+                child.wait()?;
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "managed boundary owner timed out",

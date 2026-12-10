@@ -355,12 +355,6 @@ async fn register_visible_spawned_member(
     broadcast_swarm_status(swarm_id, swarm_members, swarms_by_id).await;
 }
 
-/// Resolve the reasoning effort for a spawned swarm worker (#1165).
-///
-/// The swarm tool no longer lets agents choose worker effort, so
-/// `requested_effort` only arrives from direct protocol clients (SDK). It wins
-/// when present, then the user's `agents.swarm_effort` config pin, and
-/// otherwise workers run at [`DEFAULT_SWARM_WORKER_EFFORT`].
 #[path = "spawn_policy.rs"]
 mod spawn_policy;
 use spawn_policy::{inherit_coordinator_selection, log_spawn_resolution};

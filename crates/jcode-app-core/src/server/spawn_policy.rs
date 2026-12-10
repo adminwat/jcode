@@ -34,14 +34,14 @@ pub(in crate::server) fn resolve_swarm_spawn_effort(
 /// missing or unreported windows step nothing down.
 fn policy_phase_effort(task: &str, route_api_method: Option<&str>) -> Option<String> {
     let policy = crate::server::turn_failover::best_fit_router::Policy::load()?;
-    let remaining = route_api_method
-        .map(|method| {
-            crate::server::turn_failover::best_fit_router::account_remaining_quota(
-                method,
-                jcode_provider_core::oauth_account_label(method),
-            )
-        })
-        .unwrap_or_default();
+    let remaining = match route_api_method {
+        Some(method) => crate::server::turn_failover::best_fit_router::account_remaining_quota(
+            method,
+            jcode_provider_core::oauth_account_label(method),
+        ),
+        // No selected route means no reported quota, not an exhausted account.
+        None => std::collections::HashMap::new(),
+    };
     policy.effort_for(&policy.classify_phase(task), &remaining)
 }
 
