@@ -458,6 +458,7 @@ fn validate_dev_binary_matches_source(
 enum SmokeTestReplyKind {
     Ack,
     Pong,
+    ModelCatalog,
 }
 
 #[cfg(unix)]
@@ -487,11 +488,45 @@ fn smoke_test_server_request(
         })?;
         let reply_type = value.get("type").and_then(|t| t.as_str());
         let reply_id = value.get("id").and_then(|id| id.as_u64());
+        anyhow::ensure!(
+            !matches!(reply_type, Some("warning" | "startup_warning"))
+                && !value
+                    .get("level")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|level| matches!(level, "warn" | "warning" | "error"))
+                && value
+                    .get("warnings")
+                    .is_none_or(|warnings| warnings.is_null()
+                        || warnings.as_array().is_some_and(Vec::is_empty)),
+            "server smoke test received a startup warning: {value}"
+        );
+        anyhow::ensure!(
+            reply_type != Some("error"),
+            "server smoke test rejected client command: {value}"
+        );
         let kind_matches = match expected_reply_kind {
             SmokeTestReplyKind::Ack => reply_type == Some("ack"),
             SmokeTestReplyKind::Pong => reply_type == Some("pong"),
+            SmokeTestReplyKind::ModelCatalog => reply_type == Some("available_models_updated"),
         };
-        if kind_matches && reply_id == Some(expected_reply_id) {
+        if kind_matches
+            && (expected_reply_kind == SmokeTestReplyKind::ModelCatalog
+                || reply_id == Some(expected_reply_id))
+        {
+            if expected_reply_kind == SmokeTestReplyKind::ModelCatalog {
+                // Admission and schema validation belong to the server's shared loader.
+                let model = value.get("provider_model").and_then(|v| v.as_str());
+                let ranked = value
+                    .pointer("/picker_policy/ranked_routes")
+                    .and_then(|v| v.as_array());
+                anyhow::ensure!(
+                    model.is_some_and(|model| !model.trim().is_empty())
+                        && ranked.is_some_and(|routes| routes
+                            .iter()
+                            .any(|route| { route.get(0).and_then(|v| v.as_str()) == model })),
+                    "server smoke test requires a registry-admitted startup model and picker policy: {value}"
+                );
+            }
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -542,6 +577,12 @@ fn smoke_test_server_protocol(path: &Path, working_dir: &str) -> Result<()> {
         }),
         SmokeTestReplyKind::Ack,
         2,
+    )?;
+    smoke_test_server_request(
+        &mut stream,
+        &serde_json::json!({"type": "get_model_catalog", "id": 3}),
+        SmokeTestReplyKind::ModelCatalog,
+        3,
     )?;
     Ok(())
 }
@@ -630,7 +671,29 @@ pub fn smoke_test_server_binary(binary: &Path) -> Result<()> {
         thread::sleep(Duration::from_millis(25));
     }
 
-    result
+    result?;
+    smoke_test_startup_output(&std::fs::read_to_string(&stderr_path)?)
+}
+
+#[cfg(unix)]
+fn smoke_test_startup_output(output: &str) -> Result<()> {
+    for line in output.lines() {
+        let normalized = line.to_ascii_lowercase();
+        anyhow::ensure!(
+            ![
+                "warning",
+                "[warn]",
+                "[error]",
+                "error:",
+                "\u{1b}[33m",
+                "\u{1b}[31m"
+            ]
+            .iter()
+            .any(|marker| normalized.contains(marker)),
+            "server smoke test received a startup warning banner: {line}"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]

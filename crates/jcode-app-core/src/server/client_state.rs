@@ -1,6 +1,4 @@
-use super::ClientConnectionInfo;
-use super::SessionAgents;
-use super::server_has_newer_binary;
+use super::{ClientConnectionInfo, SessionAgents, server_has_newer_binary};
 use crate::agent::Agent;
 use crate::bus::Bus;
 use crate::message::{ContentBlock, Role};
@@ -269,7 +267,7 @@ async fn build_model_catalog(
     session_id: &str,
     agent: &Arc<Mutex<Agent>>,
     provider: &Arc<dyn Provider>,
-) -> Result<(ServerEvent, &'static str, u128)> {
+) -> Result<(ServerEvent, Option<ServerEvent>, &'static str, u128)> {
     let build_started = Instant::now();
     let live = super::available_models_cache::try_for_agent(agent, |agent_guard| {
         let provider = agent_guard.provider_handle();
@@ -289,6 +287,7 @@ async fn build_model_catalog(
         )
     })
     .await?;
+    let picker_event = live.as_ref().and_then(|(c, _)| c.live_event().cloned());
     let (
         provider_name,
         provider_model,
@@ -409,7 +408,7 @@ async fn build_model_catalog(
         side_panel: Default::default(),
         applets: Default::default(),
     };
-    Ok((event, source, build_ms))
+    Ok((event, picker_event, source, build_ms))
 }
 
 pub(super) async fn handle_get_model_catalog(
@@ -420,11 +419,9 @@ pub(super) async fn handle_get_model_catalog(
     writer: &Arc<Mutex<WriteHalf>>,
 ) -> Result<()> {
     let started = Instant::now();
-    // Catalog discovery is ancillary to this attachment. A refresh racing the
-    // build (or a failed blocking worker) must not close the transport and
-    // revoke an otherwise healthy cloud session's owner.
+    // Catalog refresh failures must not disconnect a healthy session or revoke its owner.
     let built = build_model_catalog(id, session_id, agent, provider).await;
-    let (event, source, build_ms) = match built {
+    let (event, picker_event, source, build_ms) = match built {
         Ok(built) => built,
         Err(error) => {
             crate::logging::warn(&format!(
@@ -442,7 +439,10 @@ pub(super) async fn handle_get_model_catalog(
         }
     };
     let encode_started = Instant::now();
-    let json = encode_event(&event);
+    let json: String = std::iter::once(&event)
+        .chain(picker_event.as_ref())
+        .map(encode_event)
+        .collect();
     let encode_ms = encode_started.elapsed().as_millis();
     let write_started = Instant::now();
     let mut writer_guard = writer.lock().await;

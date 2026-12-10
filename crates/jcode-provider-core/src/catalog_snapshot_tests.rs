@@ -17,7 +17,8 @@ fn picker_policy_snapshot_roundtrip_and_invalid_metadata_fail_closed() {
     for invalid in [
         serde_json::Value::Null,
         serde_json::json!(true),
-        serde_json::json!({"effort": "low", "ranked_routes": []}),
+        serde_json::json!({"effort": "", "ranked_routes": []}),
+        serde_json::json!({"effort": "\n", "ranked_routes": []}),
         serde_json::json!({"effort": "high", "ranked_routes": [["", "p", "a"]]}),
         serde_json::json!({"effort": "high", "ranked_routes": [["m", "p", "a"], ["m", "p", "a"]]}),
     ] {
@@ -40,6 +41,22 @@ fn picker_policy_snapshot_roundtrip_and_invalid_metadata_fail_closed() {
             .get("picker_policy")
             .is_none()
     );
+}
+
+#[test]
+fn picker_wire_accepts_server_resolved_effort_without_a_shadow_ladder() {
+    for effort in ["none", "minimal", "low", "medium", "registry-defined-tier"] {
+        let policy = ModelPickerPolicy {
+            effort: effort.into(),
+            ranked_routes: vec![("model".into(), "provider".into(), "catalog".into())],
+        };
+        assert!(policy.is_valid(), "server owns effort admission: {effort}");
+        let snapshot: ModelCatalogSnapshot = serde_json::from_value(serde_json::json!({
+            "picker_policy": policy
+        }))
+        .unwrap();
+        assert_eq!(snapshot.picker_policy.unwrap(), policy);
+    }
 }
 
 #[derive(Clone)]

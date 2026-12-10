@@ -1141,6 +1141,11 @@ fn router_and_transport_policy_resolve_the_same_file() {
     let mut doc: Value = serde_json::from_str(POLICY).unwrap();
     doc["phases"]["startup_effort_normalization"] =
         serde_json::json!({"require_registry_approved":true});
+    doc["phases"]["startup_phase"] = serde_json::json!("planning");
+    doc["phases"]["local_preferences"] = serde_json::json!({
+        "unapproved_primary": "registry_primary", "unapproved_background": "clear",
+        "telemetry_event": "model_preferences_reconciled"
+    });
     doc["invariants"]["transport"] = serde_json::json!({
         "cooldown_base_s": 7, "cooldown_max_s": 70, "jitter_fraction": 0.1,
         "context_ceiling_tokens": {"persistent": 5000, "stateless": 4000}

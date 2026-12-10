@@ -42,6 +42,7 @@ pub struct HeadroomInputs {
     /// Tokens the next compaction would summarize away.
     pub reclaimable_tokens: usize,
     pub working_trigger: f32,
+    pub working_token_ceiling: usize,
     pub safety_ceiling: f32,
     pub min_reclaim_tokens: usize,
     pub thrash_open: bool,
@@ -50,8 +51,7 @@ pub struct HeadroomInputs {
 pub fn decide(i: HeadroomInputs) -> HeadroomDecision {
     let total = i.active_tokens as f32 / i.budget.max(1) as f32;
     let safety = total >= i.safety_ceiling;
-    let working = working_usage(i.active_tokens, i.static_prefix_tokens, i.budget)
-        .is_some_and(|u| u >= i.working_trigger);
+    let working = i.active_tokens.saturating_sub(i.static_prefix_tokens) >= i.working_token_ceiling;
     if !safety && !working {
         return HeadroomDecision::Hold;
     }

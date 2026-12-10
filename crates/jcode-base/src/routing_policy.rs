@@ -241,6 +241,8 @@ impl TransportPolicy {
 /// every watchdog check, so an edited policy applies without a restart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompactionPolicy {
+    pub working_token_ceiling: usize,
+    pub deep_reclaim_target_tokens: usize,
     /// Working-headroom trigger per transport class (`persistent`, `stateless`).
     pub working_trigger_ratio: std::collections::BTreeMap<String, f32>,
     /// Total-usage bound: auto-compaction always fires at or above it.
@@ -314,10 +316,17 @@ impl CompactionPolicy {
             })
             .filter(|v: &Vec<String>| !v.is_empty())
             .ok_or("invariants.compaction.progress_watchdog.refuse must name capability classes")?;
+        let working_token_ceiling = count("/working_token_ceiling")? as usize;
+        let deep_reclaim_target_tokens = count("/deep_reclaim_target_tokens")? as usize;
+        if deep_reclaim_target_tokens >= working_token_ceiling {
+            return Err("invariants.compaction.deep_reclaim_target_tokens must be below working_token_ceiling".into());
+        }
         Ok(Self {
             working_trigger_ratio,
             safety_ceiling_ratio,
             min_reclaim_tokens: count("/min_reclaim_tokens")? as usize,
+            working_token_ceiling,
+            deep_reclaim_target_tokens,
             max_compactions_per_window,
             thrash_window_rounds,
             max_nonprogress_rounds: count("/progress_watchdog/max_nonprogress_rounds")? as usize,

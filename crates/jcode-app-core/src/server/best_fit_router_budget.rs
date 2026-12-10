@@ -89,8 +89,7 @@ impl Policy {
             .raw
             .pointer("/phases/max_effort")
             .and_then(Value::as_str)
-            .and_then(|c| ladder.iter().position(|e| e == c))
-            .unwrap_or(ladder.len().saturating_sub(1));
+            .and_then(|c| ladder.iter().position(|e| e == c))?;
         ladder.get(idx.min(ceiling)).cloned()
     }
 

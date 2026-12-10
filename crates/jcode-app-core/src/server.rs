@@ -490,7 +490,9 @@ pub use self::reload_state::{
 use self::reload_state::{clear_reload_marker_if_stale_for_pid, publish_reload_socket_ready};
 
 pub use self::lifecycle::configure_temporary_server;
-pub use self::model_refresh::{picker_refresh_ttl, picker_startup_priority};
+pub use self::model_refresh::{
+    picker_refresh_ttl, picker_startup_priority, reconcile_startup_provider,
+};
 #[cfg(unix)]
 pub use self::socket::spawn_server_notify;
 #[cfg(unix)]

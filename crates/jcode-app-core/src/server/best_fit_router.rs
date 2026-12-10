@@ -118,39 +118,39 @@ impl Policy {
                     .pointer("/phases/startup_effort_normalization/require_registry_approved")
                     .and_then(Value::as_bool)
                     == Some(true)
+                    && policy.picker_startup_contract().is_ok()
+                    && policy.reconciliation_event().is_ok()
             }),
             Err(_) => None, // no policy file: routing stays on the existing defaults
         }
     }
 
-    pub(crate) fn picker_startup_contract(&self) -> Result<(&str, &str), String> {
+    pub(crate) fn reconciliation_event(&self) -> Result<&str, String> {
+        let policy = self
+            .raw
+            .pointer("/phases/local_preferences")
+            .ok_or("missing local preference policy")?;
+        if policy.get("unapproved_primary").and_then(Value::as_str) != Some("registry_primary")
+            || policy.get("unapproved_background").and_then(Value::as_str) != Some("clear")
+        {
+            return Err("invalid local preference policy".into());
+        }
+        policy
+            .get("telemetry_event")
+            .and_then(Value::as_str)
+            .filter(|event| !event.trim().is_empty() && !event.chars().any(char::is_control))
+            .ok_or_else(|| "missing or invalid reconciliation telemetry event".into())
+    }
+
+    pub(crate) fn picker_startup_contract(&self) -> Result<(&str, String), String> {
         let phases = self.raw.get("phases").ok_or("missing routing phases")?;
         let phase = phases
             .get("startup_phase")
             .and_then(Value::as_str)
             .ok_or("missing startup phase")?;
-        let effort = phases
-            .get("effort")
-            .and_then(|v| v.get(phase))
-            .and_then(Value::as_str)
-            .ok_or("missing startup effort")?;
-        let maximum = phases
-            .get("max_effort")
-            .and_then(Value::as_str)
-            .ok_or("missing maximum effort")?;
-        let order = phases
-            .get("effort_order")
-            .and_then(Value::as_array)
-            .ok_or("missing effort order")?;
-        if effort != maximum
-            || !matches!(effort, "high" | "xhigh" | "max")
-            || !order.iter().any(|v| v.as_str() == Some(effort))
-        {
-            return Err(
-                "startup effort must be high or greater and match the configured maximum effort"
-                    .into(),
-            );
-        }
+        let effort = self
+            .phase_effort(phase)
+            .ok_or("missing or invalid startup effort policy")?;
         let tiers = self
             .raw
             .get("tiers")

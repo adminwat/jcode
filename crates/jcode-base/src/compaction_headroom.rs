@@ -96,6 +96,7 @@ impl CompactionManager {
             budget: self.token_budget,
             reclaimable_tokens: reclaimable,
             working_trigger: policy.working_trigger(class)?,
+            working_token_ceiling: policy.working_token_ceiling,
             safety_ceiling: policy.safety_ceiling_ratio,
             min_reclaim_tokens: policy.min_reclaim_tokens,
             thrash_open: self.thrash_open(&policy),
