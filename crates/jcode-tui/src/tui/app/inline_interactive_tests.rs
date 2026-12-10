@@ -77,7 +77,7 @@ fn remote_picker_policy_fails_closed_and_orders_server_routes() {
         super::ModelPickerBuildOutcome::Error(_)
     ));
     app.remote_picker_policy = Some(jcode_provider_core::ModelPickerPolicy {
-        effort: "low".into(),
+        effort: "".into(),
         ranked_routes: vec![],
     });
     assert!(matches!(
@@ -667,6 +667,9 @@ fn remote_model_catalog_cache_keeps_flattened_legacy_schema() {
     let restored: RemoteModelCatalogCache = serde_json::from_value(serialized.clone()).unwrap();
     assert_eq!(restored.snapshot, cache.snapshot);
     serialized["picker_policy"] = serde_json::json!({"effort":"low","ranked_routes":[]});
+    let restored: RemoteModelCatalogCache = serde_json::from_value(serialized.clone()).unwrap();
+    assert_eq!(restored.snapshot.picker_policy.unwrap().effort, "low");
+    serialized["picker_policy"] = serde_json::json!({"effort":"","ranked_routes":[]});
     let restored: RemoteModelCatalogCache = serde_json::from_value(serialized).unwrap();
     assert!(restored.snapshot.picker_policy.is_none());
     assert_eq!(restored.snapshot.model_routes, cache.snapshot.model_routes);
