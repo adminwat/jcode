@@ -6,6 +6,7 @@ use crate::tui::{
     AccountPickerAction, InlineInteractiveState, PickerAction, PickerEntry, PickerKind,
     PickerOption,
 };
+use cache_signature::ModelPickerBuildContext;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -682,17 +683,6 @@ impl App {
         picker.column = 0;
     }
 
-    pub(super) fn remote_model_catalog_snapshot(
-        &self,
-    ) -> jcode_provider_core::ModelCatalogSnapshot {
-        jcode_provider_core::ModelCatalogSnapshot::new(
-            self.remote_provider_name.clone(),
-            self.remote_provider_model.clone(),
-            self.remote_available_entries.clone(),
-            self.remote_model_options.clone(),
-        )
-    }
-
     pub(super) fn replace_remote_model_catalog_snapshot(
         &mut self,
         snapshot: jcode_provider_core::ModelCatalogSnapshot,
@@ -725,15 +715,18 @@ impl App {
         // (History ships without names when the server's catalog build would
         // delay first paint; `GetModelCatalog` fills it in right after). It
         // must not wipe the catalog this client already knows.
+        let picker_policy = snapshot.picker_policy.filter(|policy| policy.is_valid());
+        let policy_changed = self.remote_picker_policy != picker_policy;
+        self.remote_picker_policy = picker_policy;
         let catalog_absent =
             snapshot.model_routes.is_empty() && snapshot.available_models.is_empty();
         if catalog_absent && !provider_name_changed {
-            if provider_meta_changed {
+            if provider_meta_changed || policy_changed {
                 self.invalidate_model_picker_cache();
             }
             return CatalogReplaceOutcome {
                 provider_meta_changed,
-                catalog_changed: provider_meta_changed,
+                catalog_changed: provider_meta_changed || policy_changed,
             };
         }
         let names_only = snapshot.model_routes.is_empty() && !snapshot.available_models.is_empty();
@@ -744,6 +737,7 @@ impl App {
         // forces a picker-cache rebuild, an ~100KB cache rewrite to disk, and a
         // full-frame redraw on every idle client, which starves the input line.
         let catalog_changed = provider_meta_changed
+            || policy_changed
             || self.remote_available_entries != snapshot.available_models
             || (replace_routes && self.remote_model_options != snapshot.model_routes);
         if !catalog_changed {
@@ -977,6 +971,7 @@ impl App {
             self.remote_available_entries = snapshot.available_models;
         }
         self.remote_model_options = snapshot.model_routes;
+        self.remote_picker_policy = snapshot.picker_policy.filter(|policy| policy.is_valid());
         self.invalidate_model_picker_cache();
         true
     }
@@ -1602,6 +1597,10 @@ impl App {
                             }
                             routes
                         }
+                        ModelPickerBuildOutcome::Error(error) => {
+                            crate::logging::warn(&format!("Model picker policy: {error}"));
+                            Vec::new()
+                        }
                         ModelPickerBuildOutcome::Empty => Vec::new(),
                     }
                 };
@@ -1647,39 +1646,6 @@ impl App {
         self.apply_built_model_picker(cache_signature, outcome, preserve_input, cache_entries)
     }
 
-    /// Snapshot of the App state the picker entry builder needs, so the
-    /// expensive build can run off the UI thread.
-    fn model_picker_build_context(&self) -> ModelPickerBuildContext {
-        ModelPickerBuildContext {
-            is_remote: self.is_remote,
-            current_model: if self.is_remote {
-                self.remote_provider_model
-                    .clone()
-                    .unwrap_or_else(|| "unknown".to_string())
-            } else {
-                self.provider.model().to_string()
-            },
-            current_provider: if self.is_remote {
-                self.remote_provider_name
-                    .clone()
-                    .unwrap_or_else(|| "remote".to_string())
-            } else {
-                self.provider.display_name()
-            },
-            remote_provider_name: self.remote_provider_name.clone(),
-            current_api_method: self.current_route_api_method(),
-            current_effort: if self.is_remote {
-                self.remote_reasoning_effort.clone()
-            } else {
-                self.provider.reasoning_effort()
-            },
-            recent_authenticated_provider: self
-                .recent_authenticated_provider
-                .as_ref()
-                .map(|(provider, _)| provider.clone()),
-        }
-    }
-
     fn build_model_picker_entries(
         ctx: ModelPickerBuildContext,
         routes: Vec<crate::provider::ModelRoute>,
@@ -1690,6 +1656,7 @@ impl App {
 
         let ModelPickerBuildContext {
             is_remote,
+            picker_policy,
             current_model,
             current_provider,
             remote_provider_name,
@@ -1777,6 +1744,23 @@ impl App {
             return ModelPickerBuildOutcome::Empty;
         }
 
+        let policy = if is_remote {
+            picker_policy.ok_or_else(|| "missing or invalid server picker policy".to_string())
+        } else {
+            crate::server::picker_startup_priority(&routes)
+        };
+        let policy = match policy {
+            Ok(policy) if policy.is_valid() => policy,
+            Ok(_) => return ModelPickerBuildOutcome::Error("invalid picker policy".into()),
+            Err(error) => return ModelPickerBuildOutcome::Error(error),
+        };
+        let policy_effort = policy.effort;
+        let policy_priorities: HashMap<_, _> = policy
+            .ranked_routes
+            .into_iter()
+            .enumerate()
+            .map(|(rank, route)| (route, rank))
+            .collect();
         let grouping_started = std::time::Instant::now();
         let mut model_order: Vec<String> = Vec::new();
         let mut model_options: BTreeMap<String, Vec<PickerOption>> = BTreeMap::new();
@@ -2004,6 +1988,7 @@ impl App {
         // every comparison, which dominated picker open time on large
         // catalogs (~11k entries => ~1M String allocations).
         struct EntrySortKey<'u, U> {
+            policy: (u8, usize),
             prefix: (u8, u8, u8),
             usage: Option<&'u U>,
             rest: (std::cmp::Reverse<u64>, u8, usize, u8, u8),
@@ -2027,7 +2012,23 @@ impl App {
                     .iter()
                     .any(|option| option.detail.contains("recently added"));
                 let avail = entry.options.first().map(|r| r.available).unwrap_or(false);
+                let policy_rank = entry
+                    .active_option()
+                    .filter(|route| route.available)
+                    .filter(|_| entry.effort.as_deref() == Some(policy_effort.as_str()))
+                    .and_then(|route| {
+                        policy_priorities.get(&(
+                            model_entry_base_name(entry),
+                            route.provider.clone(),
+                            route.api_method.clone(),
+                        ))
+                    })
+                    .copied();
                 EntrySortKey {
+                    policy: (
+                        u8::from(policy_rank.is_none()),
+                        policy_rank.unwrap_or(usize::MAX),
+                    ),
                     prefix: (
                         u8::from(!entry.is_current),
                         u8::from(!entry.is_favorite),
@@ -2052,8 +2053,9 @@ impl App {
         order.sort_by(|&ai, &bi| {
             let (ka, kb) = (&sort_keys[ai], &sort_keys[bi]);
             let (a, b) = (&entries[ai], &entries[bi]);
-            ka.prefix
-                .cmp(&kb.prefix)
+            ka.policy
+                .cmp(&kb.policy)
+                .then_with(|| ka.prefix.cmp(&kb.prefix))
                 .then_with(|| jcode_provider_core::compare_model_usage(ka.usage, kb.usage))
                 .then_with(|| ka.rest.cmp(&kb.rest))
                 .then_with(|| a.name.cmp(&b.name))
@@ -2162,6 +2164,14 @@ impl App {
         cache_entries: bool,
     ) -> Vec<crate::provider::ModelRoute> {
         let (entries, model_count, routes) = match outcome {
+            ModelPickerBuildOutcome::Error(error) => {
+                self.inline_interactive_state = None;
+                self.push_display_message(DisplayMessage::system(format!(
+                    "Model picker policy: {error}"
+                )));
+                self.set_status_notice("Model picker policy invalid");
+                return Vec::new();
+            }
             ModelPickerBuildOutcome::Empty => {
                 self.inline_interactive_state = None;
                 self.push_display_message(DisplayMessage::system(
@@ -4263,24 +4273,9 @@ mod tests;
 #[path = "inline_interactive/cloud_resume_tests.rs"]
 mod cloud_resume_tests;
 
-fn models_cache_path() -> Option<std::path::PathBuf> {
-    crate::storage::jcode_dir()
-        .ok()
-        .map(|d| d.join("models-cache.json"))
-}
-
-/// Stale when the policy bounds picker freshness and the cache is older than that
-/// bound (or absent). No policy bound: never stale, so nothing refreshes on a
-/// cadence the policy did not set.
-fn models_cache_stale() -> bool {
-    let Some(ttl) = crate::server::picker_refresh_ttl() else {
-        return false;
-    };
-    models_cache_path()
-        .and_then(|p| std::fs::metadata(p).ok()?.modified().ok())
-        .and_then(|t| t.elapsed().ok())
-        .is_none_or(|age| age > ttl)
-}
+#[path = "inline_interactive/models_cache.rs"]
+mod models_cache;
+use models_cache::{models_cache_path, models_cache_stale};
 
 pub(super) fn read_models_cache() -> Vec<String> {
     // Parallel tests swap JCODE_HOME, so a shared disk cache would leak routes into picker fixtures.

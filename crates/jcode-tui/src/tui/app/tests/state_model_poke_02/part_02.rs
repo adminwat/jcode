@@ -129,7 +129,12 @@ fn test_agents_ctrl_g_toggles_scope_and_saves_to_the_chosen_scope() {
         assert!(!app.agent_models_global_scope);
         let roles = app.inline_interactive_state.as_ref().expect("role list");
         assert!(roles.is_agent_target_picker());
-        assert!(roles.entries.iter().all(|entry| entry.name.ends_with("[session]")));
+        assert!(
+            roles
+                .entries
+                .iter()
+                .all(|entry| entry.name.ends_with("[session]"))
+        );
         configure_test_remote_models(&mut app);
         app.open_agent_model_picker(crate::tui::AgentModelTarget::Review);
         app.is_remote = false;
@@ -375,25 +380,62 @@ fn test_model_command_provider_suggestions_rank_matching_provider_prefix() {
 }
 
 #[test]
-fn test_model_command_provider_suggestions_normalize_bare_openai_model_to_openrouter_catalog_id() {
-    let (app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
+    with_local_picker_policy_home(|| {
+        let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let suggestions = app.get_suggestions_for("/model gpt-5.4@op");
-    assert_eq!(
-        suggestions.first().map(|(cmd, _)| cmd.as_str()),
-        Some("/model openai/gpt-5.4@OpenAI")
-    );
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should be open");
+        let model_idx = picker
+            .entries
+            .iter()
+            .position(|entry| entry.name == "gpt-5.4 (high)")
+            .expect("openrouter-backed OpenAI effort entry should be in picker");
+        let filtered_pos = picker
+            .filtered
+            .iter()
+            .position(|&i| i == model_idx)
+            .expect("entry should be in filtered list");
+
+        app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .expect("model picker selection should succeed");
+
+        assert_eq!(
+            set_model_calls.lock().unwrap().as_slice(),
+            ["openai/gpt-5.4@OpenAI"]
+        );
+    });
+}
+
+#[test]
+fn test_model_command_provider_suggestions_normalize_bare_openai_model_to_openrouter_catalog_id() {
+    with_local_picker_policy_home(|| {
+        let (app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+
+        let suggestions = app.get_suggestions_for("/model gpt-5.4@op");
+        assert_eq!(
+            suggestions.first().map(|(cmd, _)| cmd.as_str()),
+            Some("/model openai/gpt-5.4@OpenAI")
+        );
+    });
 }
 
 #[test]
 fn test_model_command_provider_suggestions_include_auto_for_normalized_bare_openai_model() {
-    let (app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+    with_local_picker_policy_home(|| {
+        let (app, _set_model_calls) = create_openrouter_spec_capture_test_app();
 
-    let suggestions = app.get_suggestions_for("/model gpt-5.4@");
-    let commands: Vec<&str> = suggestions.iter().map(|(cmd, _)| cmd.as_str()).collect();
+        let suggestions = app.get_suggestions_for("/model gpt-5.4@");
+        let commands: Vec<&str> = suggestions.iter().map(|(cmd, _)| cmd.as_str()).collect();
 
-    assert!(commands.contains(&"/model openai/gpt-5.4@auto"));
-    assert!(commands.contains(&"/model openai/gpt-5.4@OpenAI"));
+        assert!(commands.contains(&"/model openai/gpt-5.4@auto"));
+        assert!(commands.contains(&"/model openai/gpt-5.4@OpenAI"));
+    });
 }
 
 #[test]
@@ -426,19 +468,23 @@ fn test_remote_fallback_provider_suggestions_normalize_bare_openai_openrouter_ro
 
 #[test]
 fn test_login_command_suggestions_follow_provider_catalog() {
-    let app = create_test_app();
-    let suggestions = app.get_suggestions_for("/login ");
+    with_temp_jcode_home(|| {
+        let _ssh_env = EnvRestoreGuard::capture(["JCODE_SSH_REMOTE"]);
+        crate::env::remove_var("JCODE_SSH_REMOTE");
+        let app = create_test_app();
+        let suggestions = app.get_suggestions_for("/login ");
 
-    for provider in crate::provider_catalog::tui_login_providers() {
-        assert!(
-            suggestions
-                .iter()
-                .any(|(cmd, detail)| cmd == &format!("/login {}", provider.id)
-                    && detail == &provider.menu_detail),
-            "missing /login suggestion for provider {}",
-            provider.id
-        );
-    }
+        for provider in crate::provider_catalog::tui_login_providers() {
+            assert!(
+                suggestions
+                    .iter()
+                    .any(|(cmd, detail)| cmd == &format!("/login {}", provider.id)
+                        && detail == &provider.menu_detail),
+                "missing /login suggestion for provider {}",
+                provider.id
+            );
+        }
+    });
 }
 
 #[test]

@@ -19,7 +19,7 @@ impl Agent {
         commands.is_empty() || self.cached_startup_context(&commands).is_some()
     }
 
-    pub(super) async fn ensure_startup_context(&mut self) -> anyhow::Result<()> {
+    pub(crate) async fn ensure_startup_context(&mut self) -> anyhow::Result<()> {
         let commands = crate::hooks::hook_commands("startup_context");
         if commands.is_empty() || self.cached_startup_context(&commands).is_some() {
             return Ok(());
@@ -42,7 +42,7 @@ impl Agent {
         }
         event.cwd = self.session.working_dir.clone();
         let (context, routing) = crate::hooks::run_startup_context(&event, &commands).await?;
-        self.apply_startup_routing(routing);
+        self.apply_startup_routing(routing)?;
         let previous = self
             .session
             .startup_context
@@ -59,29 +59,49 @@ impl Agent {
         Ok(())
     }
 
-    /// Start a NEW session on the policy route, validated by the provider's own
-    /// catalog (`set_model` rejects an unknown id) and effort ladder. Never on
+    /// Start a NEW session on the policy route, validated against the authenticated
+    /// catalog and selected provider's effort ladder. Never on
     /// resume, never over a model the operator picked in-session, and never over
     /// an explicit per-invocation pin (`--model` sets `JCODE_MODEL_PINNED`).
-    fn apply_startup_routing(&mut self, routing: crate::hooks::StartupRouting) {
-        if self.startup_context_source != "create"
-            || self.user_selected_model()
-            || std::env::var("JCODE_MODEL_PINNED").is_ok_and(|m| !m.trim().is_empty())
-        {
-            return;
+    fn apply_startup_routing(
+        &mut self,
+        routing: crate::hooks::StartupRouting,
+    ) -> anyhow::Result<()> {
+        if self.startup_context_source != "create" {
+            return Ok(());
         }
-        if let Some(model) = routing.model.filter(|m| *m != self.provider.model()) {
-            match self.set_model_from_startup_routing(&model) {
-                Ok(()) => logging::info(&format!("startup routing: model -> {model}")),
-                Err(e) => logging::warn(&format!("startup routing: model {model} rejected: {e}")),
+
+        let model = routing
+            .model
+            .ok_or_else(|| anyhow::anyhow!("startup routing requires a model"))?;
+        let effort = routing
+            .effort
+            .ok_or_else(|| anyhow::anyhow!("startup routing requires reasoning effort"))?;
+        let effort = effort.trim().to_ascii_lowercase();
+        anyhow::ensure!(
+            matches!(effort.as_str(), "high" | "xhigh" | "max"),
+            "startup routing requires high or greater reasoning effort"
+        );
+        let model_pinned = self.user_selected_model()
+            || std::env::var("JCODE_MODEL_PINNED").is_ok_and(|m| !m.trim().is_empty());
+
+        if !model_pinned {
+            anyhow::ensure!(
+                self.provider
+                    .model_routes()
+                    .iter()
+                    .any(|route| route.available && route.model == model),
+                "startup routing model is not available in the authenticated catalog: {model}"
+            );
+            if model != self.provider.model() {
+                self.set_model_from_startup_routing(&model)?;
+                logging::info(&format!("startup routing: model -> {model}"));
             }
         }
-        if let Some(effort) = routing.effort {
-            match self.set_validated_reasoning_effort(&effort) {
-                Ok(_) => logging::info(&format!("startup routing: effort -> {effort}")),
-                Err(e) => logging::warn(&format!("startup routing: effort rejected: {e}")),
-            }
-        }
+
+        self.set_validated_reasoning_effort(&effort)?;
+        logging::info(&format!("startup routing: effort -> {effort}"));
+        Ok(())
     }
 
     fn append_startup_context(&self, prompt: &mut String) {
@@ -270,5 +290,126 @@ impl Agent {
         _memory_event_tx: Option<crate::memory::MemoryEventSink>,
     ) -> Option<crate::memory::PendingMemory> {
         self.build_memory_prompt_nonblocking_shared(messages.to_vec().into(), _memory_event_tx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agent::effort_route_tests::{LadderProvider, agent_with};
+    use crate::provider::Provider;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn startup_routing_applies_effort_without_overriding_user_pin() {
+        let provider = Arc::new(LadderProvider::new(vec!["low", "high"], Some("low")));
+        let mut agent = agent_with(provider.clone()).await;
+        agent.startup_context_source = "create".into();
+        agent
+            .provider_runtime_state
+            .apply(crate::provider::ProviderStateEvent::selected_model(
+                crate::provider::ProviderModelSelectionSource::User,
+                provider.model(),
+            ));
+        let generation = agent.provider_model_selection_generation();
+        assert!(agent.user_selected_model());
+        agent
+            .apply_startup_routing(crate::hooks::StartupRouting {
+                model: Some("policy-model".into()),
+                effort: Some("high".into()),
+            })
+            .unwrap();
+        assert_eq!(agent.provider.model(), "ladder-model");
+        assert_eq!(agent.provider_model_selection_generation(), generation);
+        assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn startup_routing_rejects_unauthenticated_catalog_selection() {
+        for model in ["missing-model", "unavailable-model"] {
+            let provider = Arc::new(LadderProvider::new(vec!["low", "high"], Some("low")));
+            let mut agent = agent_with(provider).await;
+            agent.startup_context_source = "create".into();
+            let result = agent.apply_startup_routing(crate::hooks::StartupRouting {
+                model: Some(model.into()),
+                effort: Some("high".into()),
+            });
+            assert!(result.is_err(), "accepted unavailable route {model}");
+            assert_eq!(agent.provider.model(), "ladder-model");
+            assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("low"));
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_routing_rejects_incomplete_route_before_mutation() {
+        for routing in [
+            crate::hooks::StartupRouting::default(),
+            crate::hooks::StartupRouting {
+                model: Some("policy-model".into()),
+                effort: None,
+            },
+            crate::hooks::StartupRouting {
+                model: None,
+                effort: Some("high".into()),
+            },
+        ] {
+            let provider = Arc::new(LadderProvider::new(vec!["low", "high"], Some("low")));
+            let mut agent = agent_with(provider).await;
+            agent.startup_context_source = "create".into();
+            assert!(agent.apply_startup_routing(routing).is_err());
+            assert_eq!(agent.provider.model(), "ladder-model");
+            assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("low"));
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_routing_rejects_low_or_unknown_effort_before_model_mutation() {
+        for effort in ["none", "minimal", "low", "medium", "unsupported"] {
+            let provider = Arc::new(LadderProvider::new(
+                vec!["none", "minimal", "low", "medium", "high"],
+                Some("low"),
+            ));
+            let mut agent = agent_with(provider).await;
+            agent.startup_context_source = "create".into();
+            let generation = agent.provider_model_selection_generation();
+            let model = agent.session.model.clone();
+            let result = agent.apply_startup_routing(crate::hooks::StartupRouting {
+                model: Some("policy-model".into()),
+                effort: Some(effort.into()),
+            });
+            assert!(result.is_err(), "accepted startup effort {effort}");
+            assert_eq!(agent.provider.model(), "ladder-model");
+            assert_eq!(agent.session.model, model);
+            assert_eq!(agent.provider_model_selection_generation(), generation);
+            assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("low"));
+            assert!(agent.session.startup_context.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_routing_rejects_invalid_effort() {
+        let provider = Arc::new(LadderProvider::new(vec!["low", "high"], Some("low")));
+        let mut agent = agent_with(provider).await;
+        agent.startup_context_source = "create".into();
+        let result = agent.apply_startup_routing(crate::hooks::StartupRouting {
+            model: Some("ladder-model".into()),
+            effort: Some("unsupported".into()),
+        });
+        assert!(result.is_err());
+        assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("low"));
+        assert!(agent.session.startup_context.is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_routing_preserves_resumed_session_effort() {
+        let provider = Arc::new(LadderProvider::new(vec!["low", "high"], Some("low")));
+        let mut agent = agent_with(provider).await;
+        agent.startup_context_source = "resume".into();
+        agent
+            .apply_startup_routing(crate::hooks::StartupRouting {
+                model: None,
+                effort: Some("high".into()),
+            })
+            .unwrap();
+        assert_eq!(agent.provider.reasoning_effort().as_deref(), Some("low"));
     }
 }

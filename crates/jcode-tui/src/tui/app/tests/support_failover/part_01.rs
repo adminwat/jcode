@@ -509,6 +509,49 @@ fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     result
 }
 
+fn configure_test_remote_picker_policy(app: &mut App) {
+    app.remote_picker_policy = Some(jcode_provider_core::ModelPickerPolicy {
+        effort: "high".into(),
+        ranked_routes: vec![],
+    });
+}
+
+fn configure_test_remote_models(app: &mut App) {
+    configure_test_remote_picker_policy(app);
+    app.is_remote = true;
+    app.remote_provider_model = Some("gpt-5.3-codex".to_string());
+    app.remote_available_entries = vec!["gpt-5.3-codex".to_string(), "gpt-5.2-codex".to_string()];
+}
+
+fn with_local_picker_policy_home<T>(f: impl FnOnce() -> T) -> T {
+    with_temp_jcode_home(|| {
+        let path = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap())
+            .join("picker-policy.json");
+        let _policy_env = EnvRestoreGuard::set("JCODE_ROUTING_POLICY", &path);
+        assert_eq!(
+            crate::server::picker_startup_priority(&[]).unwrap_err(),
+            "missing or invalid routing policy"
+        );
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "tiers": {"test_parent": {"use_for": ["parent"]}},
+                "phases": {
+                    "startup_phase": "planning", "effort": {"planning": "high"},
+                    "max_effort": "high", "effort_order": ["high"]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::server::picker_startup_priority(&[]).unwrap().effort,
+            "high"
+        );
+        f()
+    })
+}
+
 /// Run `f` in a hermetic `JCODE_HOME` with reasoning display pinned to
 /// `current`.
 ///

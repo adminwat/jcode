@@ -26,6 +26,7 @@ impl Catalog {
             provider_model: snapshot.provider_model,
             available_models: snapshot.available_models,
             available_model_routes: snapshot.model_routes,
+            picker_policy: snapshot.picker_policy,
         };
         let dedup_key = Arc::from(available_models_dedup_key(&event));
         let encoded_len = crate::protocol::encode_event(&event).len();
@@ -35,12 +36,14 @@ impl Catalog {
                     provider_name,
                     provider_model,
                     available_models,
+                    picker_policy,
                     ..
                 } => ServerEvent::AvailableModelsUpdated {
                     provider_name: provider_name.clone(),
                     provider_model: provider_model.clone(),
                     available_models: available_models.clone(),
                     available_model_routes: Vec::new(),
+                    picker_policy: picker_policy.clone(),
                 },
                 _ => event.clone(),
             };
@@ -71,12 +74,16 @@ impl Catalog {
                 provider_model,
                 available_models,
                 available_model_routes,
-            } => ModelCatalogSnapshot::new(
-                provider_name.clone(),
-                provider_model.clone(),
-                available_models.clone(),
-                available_model_routes.clone(),
-            ),
+                picker_policy,
+            } => ModelCatalogSnapshot {
+                picker_policy: picker_policy.clone(),
+                ..ModelCatalogSnapshot::new(
+                    provider_name.clone(),
+                    provider_model.clone(),
+                    available_models.clone(),
+                    available_model_routes.clone(),
+                )
+            },
             _ => ModelCatalogSnapshot::default(),
         }
     }
@@ -137,8 +144,9 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache::defaul
 fn key(provider: &dyn Provider) -> Option<String> {
     let identity = provider.catalog_sharing_identity()?;
     Some(format!(
-        "{identity:?}/{:?}",
-        crate::model_usage::catalog_usage_revision()
+        "{identity:?}/{:?}/{:?}",
+        crate::model_usage::catalog_usage_revision(),
+        super::model_refresh::picker_policy_revision()
     ))
 }
 
@@ -158,6 +166,14 @@ fn provider_catalog_snapshot(provider: &dyn Provider) -> ModelCatalogSnapshot {
     snapshot.provider_name = Some(provider.display_name());
     snapshot.provider_model = Some(model);
     crate::model_usage::enrich_routes(&mut snapshot.model_routes);
+    snapshot.picker_policy =
+        match super::model_refresh::picker_startup_priority(&snapshot.model_routes) {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                crate::logging::warn(&format!("Model catalog picker policy rejected: {error}"));
+                None
+            }
+        };
     snapshot
 }
 
@@ -188,6 +204,7 @@ struct BuildToken {
     model: String,
     pin: Option<String>,
     usage: crate::model_usage::CatalogUsageRevision,
+    policy: (Option<String>, Vec<String>),
 }
 
 impl BuildToken {
@@ -198,6 +215,7 @@ impl BuildToken {
             model: provider.model(),
             pin: provider.explicit_provider_pin_for_current_model(),
             usage: crate::model_usage::catalog_usage_revision(),
+            policy: super::model_refresh::picker_policy_revision(),
         }
     }
 }
@@ -336,6 +354,11 @@ mod tests {
     #[test]
     fn oversized_catalog_preserves_names_in_live_payload() {
         let mut full = snapshot("one");
+        let policy = jcode_provider_core::ModelPickerPolicy {
+            effort: "high".into(),
+            ranked_routes: vec![("one".into(), "test".into(), "test".into())],
+        };
+        full.picker_policy = Some(policy.clone());
         full.model_routes = vec![crate::provider::ModelRoute {
             model: "one".into(),
             provider: "test".into(),
@@ -350,6 +373,7 @@ mod tests {
         let Some(ServerEvent::AvailableModelsUpdated {
             available_models,
             available_model_routes,
+            picker_policy,
             ..
         }) = catalog.live_event()
         else {
@@ -357,6 +381,13 @@ mod tests {
         };
         assert_eq!(available_models, &["one"]);
         assert!(available_model_routes.is_empty());
+        assert_eq!(picker_policy.as_ref(), Some(&policy));
+        assert_eq!(catalog.snapshot().picker_policy.as_ref(), Some(&policy));
+        let wire = serde_json::to_string(catalog.live_event().unwrap()).unwrap();
+        let decoded: ServerEvent = serde_json::from_str(&wire).unwrap();
+        assert!(matches!(decoded, ServerEvent::AvailableModelsUpdated {
+            picker_policy: Some(value), ..
+        } if value == policy));
         assert_eq!(catalog.snapshot().model_routes.len(), 1);
     }
 }

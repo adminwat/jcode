@@ -1,5 +1,47 @@
 use super::*;
 
+#[test]
+fn picker_policy_snapshot_roundtrip_and_invalid_metadata_fail_closed() {
+    let policy = serde_json::json!({
+        "effort": "high",
+        "ranked_routes": [["future-model", "remote-provider", "remote-catalog"]]
+    });
+    let snapshot: ModelCatalogSnapshot = serde_json::from_value(serde_json::json!({
+        "available_models": ["future-model"], "picker_policy": policy
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["picker_policy"],
+        policy
+    );
+    for invalid in [
+        serde_json::Value::Null,
+        serde_json::json!(true),
+        serde_json::json!({"effort": "low", "ranked_routes": []}),
+        serde_json::json!({"effort": "high", "ranked_routes": [["", "p", "a"]]}),
+        serde_json::json!({"effort": "high", "ranked_routes": [["m", "p", "a"], ["m", "p", "a"]]}),
+    ] {
+        let snapshot: ModelCatalogSnapshot = serde_json::from_value(serde_json::json!({
+            "available_models": ["future-model"], "picker_policy": invalid
+        }))
+        .unwrap();
+        assert!(
+            serde_json::to_value(&snapshot)
+                .unwrap()
+                .get("picker_policy")
+                .is_none()
+        );
+        assert_eq!(snapshot.available_models, ["future-model"]);
+    }
+    let legacy: ModelCatalogSnapshot = serde_json::from_str("{}").unwrap();
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("picker_policy")
+            .is_none()
+    );
+}
+
 #[derive(Clone)]
 struct CatalogProvider;
 

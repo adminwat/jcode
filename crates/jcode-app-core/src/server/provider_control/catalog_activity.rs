@@ -1,4 +1,30 @@
-use super::ModelCatalogRefreshSummary;
+use super::{Arc, ModelCatalogRefreshSummary, ModelCatalogSnapshot, Provider, ServerEvent};
+
+pub(super) fn available_models_snapshot_from_provider(
+    provider: &Arc<dyn Provider>,
+) -> ModelCatalogSnapshot {
+    let mut snapshot = ModelCatalogSnapshot::from_provider(provider.as_ref());
+    crate::model_usage::enrich_routes(&mut snapshot.model_routes);
+    snapshot.picker_policy =
+        match super::super::model_refresh::picker_startup_priority(&snapshot.model_routes) {
+            Ok(policy) => Some(policy),
+            Err(error) => {
+                crate::logging::warn(&format!("Provider catalog picker policy rejected: {error}"));
+                None
+            }
+        };
+    snapshot
+}
+
+pub(super) fn available_models_snapshot_into_event(snapshot: ModelCatalogSnapshot) -> ServerEvent {
+    ServerEvent::AvailableModelsUpdated {
+        provider_name: snapshot.provider_name,
+        provider_model: snapshot.provider_model,
+        available_models: snapshot.available_models,
+        available_model_routes: snapshot.model_routes,
+        picker_policy: snapshot.picker_policy,
+    }
+}
 
 pub(super) fn format_auth_catalog_refresh_complete(
     provider_name: Option<&str>,

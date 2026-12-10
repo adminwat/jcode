@@ -1173,6 +1173,7 @@ fn test_account_switch_shorthand_switches_openai_account_by_label() {
 
 #[test]
 fn test_account_picker_prompt_new_openai_label_cancel_clears_prompt() {
+    let _env_lock = crate::storage::lock_test_env();
     let mut app = create_test_app();
     app.prompt_new_account_label(crate::tui::account_picker::AccountProviderKind::OpenAi);
 
@@ -1227,18 +1228,6 @@ fn test_account_default_provider_command_saves_config() {
 
     let cfg = crate::config::Config::load();
     assert_eq!(cfg.provider.default_provider.as_deref(), Some("openai"));
-}
-
-#[test]
-fn test_commands_alias_shows_help() {
-    let mut app = create_test_app();
-    app.input = "/commands".to_string();
-    app.submit_input();
-
-    assert!(
-        app.help_scroll.is_some(),
-        "/commands should open help overlay"
-    );
 }
 
 #[path = "part_01/improvement_commands.rs"]

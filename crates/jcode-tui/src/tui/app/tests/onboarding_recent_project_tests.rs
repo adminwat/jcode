@@ -7,6 +7,9 @@ fn seed_onboarding_git_project(app: &mut App) -> tempfile::TempDir {
         .expect("initialize isolated Git project");
     assert!(status.success());
     app.session.working_dir = Some(directory.path().to_string_lossy().into_owned());
+    app.onboarding_recent_project_prefetch = Some(std::sync::Arc::new(std::sync::Mutex::new(
+        Some(Some(directory.path().to_path_buf())),
+    )));
     directory
 }
 

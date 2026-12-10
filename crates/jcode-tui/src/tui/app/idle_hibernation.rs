@@ -486,6 +486,7 @@ mod tests {
         let now = expire_idle_timer(&mut app);
         assert!(app.poll_idle_hibernation_at(now, 1800));
         app.enter_idle_hibernation(Some(&frame));
+        app.idle_hibernation.notice = hibernation_notice(Some(100 << 20), Some(70 << 20));
         assert!(
             weak.upgrade().is_none(),
             "all prepared-frame Arc owners must release"

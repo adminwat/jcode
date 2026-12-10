@@ -20,6 +20,51 @@ type BuildGate = (
     std::sync::mpsc::Receiver<()>,
 );
 
+#[test]
+fn picker_policy_freshness_invalidates_catalog_and_inflight_token() {
+    let _env = crate::storage::lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let old_home = std::env::var_os("JCODE_HOME");
+    let old_policy = std::env::var_os("JCODE_ROUTING_POLICY");
+    crate::env::set_var("JCODE_HOME", dir.path());
+    let path = dir.path().join("routing-policy.json");
+    crate::env::set_var("JCODE_ROUTING_POLICY", &path);
+    let provider = GatedProvider {
+        model: Arc::new(Mutex::new("model-a".into())),
+        revision: Arc::new(AtomicU64::new(0)),
+        gate: Arc::new(Mutex::new(None)),
+        builds: Arc::new(AtomicU64::new(0)),
+        panic: Arc::new(AtomicBool::new(false)),
+        shared: true,
+        churn: false,
+    };
+    let missing = key(&provider);
+    let missing_token = BuildToken::new(&provider);
+    std::fs::write(&path, "{}").unwrap();
+    let present = key(&provider);
+    assert_ne!(missing, present);
+    assert!(missing_token != BuildToken::new(&provider));
+    std::fs::write(&path, "{\"changed\":true}").unwrap();
+    assert_ne!(present, key(&provider));
+    let before_approval = key(&provider);
+    let before_approval_token = BuildToken::new(&provider);
+    std::fs::write(
+        crate::config::Config::path().unwrap(),
+        "[providers.remote]\nmetered_approved = true\n",
+    )
+    .unwrap();
+    assert_ne!(before_approval, key(&provider));
+    assert!(before_approval_token != BuildToken::new(&provider));
+    match old_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    match old_policy {
+        Some(value) => crate::env::set_var("JCODE_ROUTING_POLICY", value),
+        None => crate::env::remove_var("JCODE_ROUTING_POLICY"),
+    }
+}
+
 #[async_trait::async_trait]
 impl Provider for GatedProvider {
     async fn complete(

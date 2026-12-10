@@ -903,6 +903,12 @@ pub enum ServerEvent {
         available_models: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         available_model_routes: Vec<jcode_provider_core::ModelRoute>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "jcode_provider_core::ModelPickerPolicy::deserialize_optional"
+        )]
+        picker_policy: Option<jcode_provider_core::ModelPickerPolicy>,
     },
 
     /// Notification from another agent (file conflict, message, shared context)

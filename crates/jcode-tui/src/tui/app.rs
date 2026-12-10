@@ -342,19 +342,8 @@ struct PendingModelPickerLoad {
     store_remote_routes: bool,
 }
 
-/// App-state snapshot the picker entry builder needs off the UI thread.
-#[derive(Debug, Clone)]
-struct ModelPickerBuildContext {
-    is_remote: bool,
-    current_model: String,
-    current_provider: String,
-    remote_provider_name: Option<String>,
-    current_api_method: Option<String>,
-    current_effort: Option<String>,
-    recent_authenticated_provider: Option<String>,
-}
-
 enum ModelPickerBuildOutcome {
+    Error(String),
     Empty,
     Built {
         entries: Vec<super::PickerEntry>,
@@ -1351,6 +1340,7 @@ pub struct App {
     remote_compaction_mode: Option<crate::config::CompactionMode>,
     remote_available_entries: Vec<String>,
     remote_model_options: Vec<crate::provider::ModelRoute>,
+    remote_picker_policy: Option<jcode_provider_core::ModelPickerPolicy>,
     pending_remote_model_refresh_snapshot: Option<(Vec<String>, Vec<crate::provider::ModelRoute>)>,
     // Remote MCP servers and skills (set from server in remote mode)
     remote_mcp_servers: Vec<String>,

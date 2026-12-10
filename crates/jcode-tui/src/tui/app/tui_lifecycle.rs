@@ -519,6 +519,7 @@ impl App {
             remote_compaction_mode: None,
             remote_available_entries: Vec::new(),
             remote_model_options: Vec::new(),
+            remote_picker_policy: None,
             pending_remote_model_refresh_snapshot: None,
             remote_mcp_servers: Vec::new(),
             remote_skills: Vec::new(),
@@ -1034,6 +1035,7 @@ impl App {
             remote_compaction_mode: None,
             remote_available_entries: Vec::new(),
             remote_model_options: Vec::new(),
+            remote_picker_policy: None,
             pending_remote_model_refresh_snapshot: None,
             remote_mcp_servers: Vec::new(),
             remote_skills: Vec::new(),
@@ -1686,14 +1688,6 @@ impl App {
                 .join(" ")
         ));
         app
-    }
-
-    /// Mark that a server was just spawned - run_remote will retry initial connection
-    /// instead of failing fatally, allowing the TUI to show while the server starts.
-    pub fn set_server_spawning(&mut self) {
-        self.server_spawning = true;
-        self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);
-        self.remote_startup_phase_started = Some(Instant::now());
     }
 }
 

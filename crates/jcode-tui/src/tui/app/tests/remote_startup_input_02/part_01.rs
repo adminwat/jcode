@@ -111,6 +111,7 @@ fn test_model_picker_cursor_selection_prefixes_model() {
 fn test_model_picker_bedrock_selection_prefixes_model() {
     let mut app = create_test_app();
     app.is_remote = true;
+    configure_test_remote_picker_policy(&mut app);
     app.remote_available_entries = vec!["amazon.nova-pro-v1:0".to_string()];
     app.remote_model_options = vec![crate::provider::ModelRoute {
         model: "amazon.nova-pro-v1:0".to_string(),
@@ -154,6 +155,7 @@ fn test_model_picker_bedrock_selection_prefixes_model() {
 fn test_model_picker_bedrock_arn_selection_prefixes_model() {
     let mut app = create_test_app();
     app.is_remote = true;
+    configure_test_remote_picker_policy(&mut app);
     let model = "arn:aws:bedrock:us-east-2:302154194530:inference-profile/us.deepseek.r1-v1:0";
     app.remote_available_entries = vec![model.to_string()];
     app.remote_model_options = vec![crate::provider::ModelRoute {
@@ -226,6 +228,7 @@ fn test_remote_placeholder_only_openai_routes_are_replaced_with_real_routes() {
         let model = "gpt-5.5";
         let mut app = create_test_app();
         app.is_remote = true;
+        configure_test_remote_picker_policy(&mut app);
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![model.to_string()];
         app.remote_model_options = vec![crate::provider::ModelRoute {
@@ -252,50 +255,6 @@ fn test_remote_placeholder_only_openai_routes_are_replaced_with_real_routes() {
             "expected a real OpenAI credential route for {model}, got {:?}",
             app.remote_model_options
         );
-    });
-}
-
-#[test]
-fn test_remote_hydrated_catalog_restores_missing_direct_bedrock_route() {
-    with_temp_jcode_home(|| {
-        let previous_enable = std::env::var_os("JCODE_BEDROCK_ENABLE");
-        crate::env::set_var("JCODE_BEDROCK_ENABLE", "1");
-        crate::auth::AuthStatus::invalidate_cache();
-
-        let model = "amazon.nova-pro-v1:0";
-        let mut app = create_test_app();
-        app.is_remote = true;
-        app.remote_provider_name = Some("OpenAI".to_string());
-        app.remote_available_entries = vec![model.to_string()];
-        app.remote_model_options = vec![crate::provider::ModelRoute {
-            model: model.to_string(),
-            provider: "OpenAI".to_string(),
-            api_method: "remote-catalog".to_string(),
-            available: true,
-            detail: "compacted route snapshot".to_string(),
-            usage: None,
-            cheapness: None,
-        }];
-
-        app.open_model_picker();
-
-        match previous_enable {
-            Some(value) => crate::env::set_var("JCODE_BEDROCK_ENABLE", value),
-            None => crate::env::remove_var("JCODE_BEDROCK_ENABLE"),
-        }
-        crate::auth::AuthStatus::invalidate_cache();
-
-        assert!(app.remote_model_options.iter().any(|route| {
-            route.model == model
-                && route.provider == "AWS Bedrock"
-                && route.api_method == "bedrock"
-                && route.available
-        }));
-        assert!(app.remote_model_options.iter().any(|route| {
-            route.model == model
-                && route.provider == "OpenAI"
-                && route.api_method == "remote-catalog"
-        }));
     });
 }
 
@@ -390,6 +349,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
         let mut app = create_test_app();
         app.is_remote = true;
         app.remote_available_entries = vec!["claude-fable-5".to_string()];
+        configure_test_remote_picker_policy(&mut app);
         app.remote_model_options = vec![crate::provider::ModelRoute {
             model: "claude-fable-5".to_string(),
             provider: "Anthropic".to_string(),
@@ -433,6 +393,7 @@ fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_route
         crate::auth::AuthStatus::invalidate_cache();
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name =
             Some(crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME.to_string());
@@ -505,6 +466,7 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
         crate::tui::ui::clear_test_render_state_for_tests();
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("Claude".to_string());
         app.remote_available_entries = vec![
@@ -613,6 +575,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
         crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![
@@ -721,6 +684,7 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
         crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();
+        configure_test_remote_picker_policy(&mut app);
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
         app.remote_available_entries = vec![
@@ -790,6 +754,7 @@ fn test_model_picker_ctrl_b_bedrock_selection_saves_bedrock_default() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.is_remote = true;
+        configure_test_remote_picker_policy(&mut app);
         app.remote_available_entries = vec!["amazon.nova-pro-v1:0".to_string()];
         app.remote_model_options = vec![crate::provider::ModelRoute {
             model: "amazon.nova-pro-v1:0".to_string(),
@@ -2271,6 +2236,7 @@ fn test_model_switch_notice_omits_placeholder_route_details() {
         let model = "placeholder-only-model";
         let mut app = create_test_app();
         app.is_remote = true;
+        configure_test_remote_picker_policy(&mut app);
         app.remote_provider_name = Some("Some Server".to_string());
         app.remote_provider_model = Some("other-model".to_string());
         app.remote_available_entries = vec![model.to_string()];

@@ -525,65 +525,67 @@ impl Provider for CountingModelRoutesProvider {
 
 #[test]
 fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let calls = StdArc::new(AtomicUsize::new(0));
-    let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
-        calls: StdArc::clone(&calls),
-        route_count: 400,
-        delay: Duration::from_millis(25),
+        let calls = StdArc::new(AtomicUsize::new(0));
+        let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
+            calls: StdArc::clone(&calls),
+            route_count: 400,
+            delay: Duration::from_millis(25),
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.queue_mode = false;
+        app.diff_mode = crate::config::DiffDisplayMode::Inline;
+
+        for c in "/subagent-model".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
+                .unwrap();
+        }
+        wait_for_model_picker_load(&mut app);
+
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("subagent model picker should be open");
+        assert!(picker.preview);
+        assert_eq!(picker.entries.len(), 401, "400 models plus inherit");
+        assert!(matches!(
+            picker.entries[0].action,
+            crate::tui::PickerAction::SubagentModelChoice { inherit: true }
+        ));
+        let calls_after_load = calls.load(Ordering::SeqCst);
+
+        for _ in 0..10 {
+            app.handle_key(KeyCode::Down, KeyModifiers::empty())
+                .unwrap();
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            calls_after_load,
+            "navigation must not rebuild or re-query the model catalog"
+        );
+
+        app.handle_key(KeyCode::Char('3'), KeyModifiers::empty())
+            .unwrap();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(
+            !picker.filtered.is_empty(),
+            "typed input should filter models"
+        );
+        assert!(picker.filtered.len() < picker.entries.len());
+
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
+        assert!(app.session.subagent_model.is_some());
+        assert_eq!(app.provider.model(), "counting-a");
     });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    app.queue_mode = false;
-    app.diff_mode = crate::config::DiffDisplayMode::Inline;
-
-    for c in "/subagent-model".chars() {
-        app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
-            .unwrap();
-    }
-    wait_for_model_picker_load(&mut app);
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("subagent model picker should be open");
-    assert!(picker.preview);
-    assert_eq!(picker.entries.len(), 401, "400 models plus inherit");
-    assert!(matches!(
-        picker.entries[0].action,
-        crate::tui::PickerAction::SubagentModelChoice { inherit: true }
-    ));
-    let calls_after_load = calls.load(Ordering::SeqCst);
-
-    for _ in 0..10 {
-        app.handle_key(KeyCode::Down, KeyModifiers::empty())
-            .unwrap();
-    }
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        calls_after_load,
-        "navigation must not rebuild or re-query the model catalog"
-    );
-
-    app.handle_key(KeyCode::Char('3'), KeyModifiers::empty())
-        .unwrap();
-    let picker = app.inline_interactive_state.as_ref().unwrap();
-    assert!(
-        !picker.filtered.is_empty(),
-        "typed input should filter models"
-    );
-    assert!(picker.filtered.len() < picker.entries.len());
-
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-    assert!(app.session.subagent_model.is_some());
-    assert_eq!(app.provider.model(), "counting-a");
 }
 
 #[test]
@@ -791,342 +793,343 @@ fn test_tui_api_key_auth_refreshes_catalog_shows_diff_without_opening_picker() {
 
 #[test]
 fn test_tui_cerebras_paste_key_lifecycle_has_no_degraded_success_messages() {
-    let _env_lock = crate::storage::lock_test_env();
-    let _guard = AzureLoginEnvGuard::save(&[
-        "CEREBRAS_API_KEY",
-        "JCODE_OPENROUTER_API_BASE",
-        "JCODE_OPENROUTER_API_KEY_NAME",
-        "JCODE_OPENROUTER_ENV_FILE",
-        "JCODE_OPENROUTER_CACHE_NAMESPACE",
-        "JCODE_OPENROUTER_PROVIDER_FEATURES",
-        "JCODE_OPENROUTER_MODEL_CATALOG",
-        "JCODE_OPENROUTER_AUTH_HEADER",
-        "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_ACTIVE_PROVIDER",
-        "JCODE_INITIAL_PROVIDER_EXPLICIT",
-    ]);
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        let _guard = AzureLoginEnvGuard::save(&[
+            "CEREBRAS_API_KEY",
+            "JCODE_OPENROUTER_API_BASE",
+            "JCODE_OPENROUTER_API_KEY_NAME",
+            "JCODE_OPENROUTER_ENV_FILE",
+            "JCODE_OPENROUTER_CACHE_NAMESPACE",
+            "JCODE_OPENROUTER_PROVIDER_FEATURES",
+            "JCODE_OPENROUTER_MODEL_CATALOG",
+            "JCODE_OPENROUTER_AUTH_HEADER",
+            "JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER",
+            "JCODE_RUNTIME_PROVIDER",
+            "JCODE_ACTIVE_PROVIDER",
+            "JCODE_INITIAL_PROVIDER_EXPLICIT",
+        ]);
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let fake_provider = AuthUxStateSpaceProvider {
-        authed: StdArc::new(AtomicBool::new(false)),
-        refreshes: StdArc::new(AtomicUsize::new(0)),
-        model: StdArc::new(StdMutex::new("gpt-5.5".to_string())),
-        set_model_requests: StdArc::new(StdMutex::new(Vec::new())),
-        provider_id: "cerebras",
-        provider_label: "Cerebras",
-        models: &["qwen-3-235b-a22b-instruct-2507", "llama3.1-8b"],
-        include_wrong_profile_first: true,
-        include_generic_profile_duplicate: true,
-    };
-    let refreshes = fake_provider.refreshes.clone();
-    let set_model_requests = fake_provider.set_model_requests.clone();
-    let provider: Arc<dyn Provider> = Arc::new(fake_provider);
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    app.queue_mode = false;
-    app.diff_mode = crate::config::DiffDisplayMode::Inline;
+        let fake_provider = AuthUxStateSpaceProvider {
+            authed: StdArc::new(AtomicBool::new(false)),
+            refreshes: StdArc::new(AtomicUsize::new(0)),
+            model: StdArc::new(StdMutex::new("gpt-5.5".to_string())),
+            set_model_requests: StdArc::new(StdMutex::new(Vec::new())),
+            provider_id: "cerebras",
+            provider_label: "Cerebras",
+            models: &["qwen-3-235b-a22b-instruct-2507", "llama3.1-8b"],
+            include_wrong_profile_first: true,
+            include_generic_profile_duplicate: true,
+        };
+        let refreshes = fake_provider.refreshes.clone();
+        let set_model_requests = fake_provider.set_model_requests.clone();
+        let provider: Arc<dyn Provider> = Arc::new(fake_provider);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.queue_mode = false;
+        app.diff_mode = crate::config::DiffDisplayMode::Inline;
 
-    let mut bus_rx = crate::bus::Bus::global().subscribe();
-    while bus_rx.try_recv().is_ok() {}
+        let mut bus_rx = crate::bus::Bus::global().subscribe();
+        while bus_rx.try_recv().is_ok() {}
 
-    app.start_login_provider(
-        crate::provider_catalog::resolve_login_provider("cerebras")
-            .expect("Cerebras login provider"),
-    );
+        app.start_login_provider(
+            crate::provider_catalog::resolve_login_provider("cerebras")
+                .expect("Cerebras login provider"),
+        );
 
-    let prompt = app
-        .display_messages
-        .last()
-        .expect("login prompt")
-        .content
-        .clone();
-    assert!(prompt.contains("Cerebras API Key"), "{prompt}");
-    assert!(
-        prompt.contains("Stored variable: CEREBRAS_API_KEY"),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains("Endpoint: https://api.cerebras.ai/v1"),
-        "{prompt}"
-    );
-    assert!(
-        prompt.contains("Suggested default model: gpt-oss-120b"),
-        "{prompt}"
-    );
-    assert!(prompt.contains("Paste your API key below"), "{prompt}");
+        let prompt = app
+            .display_messages
+            .last()
+            .expect("login prompt")
+            .content
+            .clone();
+        assert!(prompt.contains("Cerebras API Key"), "{prompt}");
+        assert!(
+            prompt.contains("Stored variable: CEREBRAS_API_KEY"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Endpoint: https://api.cerebras.ai/v1"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Suggested default model: gpt-oss-120b"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Paste your API key below"), "{prompt}");
 
-    let pending = app
-        .pending_login
-        .take()
-        .expect("pending Cerebras key login");
-    let _runtime_guard = rt.enter();
-    app.handle_login_input(pending, "test-cerebras-key".to_string());
+        let pending = app
+            .pending_login
+            .take()
+            .expect("pending Cerebras key login");
+        let _runtime_guard = rt.enter();
+        app.handle_login_input(pending, "test-cerebras-key".to_string());
 
-    let mut saw_saved = false;
-    let mut saw_catalog_started = false;
-    let mut saw_activation = false;
-    let mut saw_catalog_ready = false;
-    let mut login_success_events = 0;
-    let mut login_failure_events = 0;
-    let mut catalog_warning_events = 0;
-    let mut activation_events = 0;
-    rt.block_on(async {
-        while !(saw_saved && saw_catalog_started && saw_activation && saw_catalog_ready) {
-            match tokio::time::timeout(Duration::from_secs(2), bus_rx.recv()).await {
-                Ok(Ok(crate::bus::BusEvent::LoginCompleted(login))) => {
+        let mut saw_saved = false;
+        let mut saw_catalog_started = false;
+        let mut saw_activation = false;
+        let mut saw_catalog_ready = false;
+        let mut login_success_events = 0;
+        let mut login_failure_events = 0;
+        let mut catalog_warning_events = 0;
+        let mut activation_events = 0;
+        rt.block_on(async {
+            while !(saw_saved && saw_catalog_started && saw_activation && saw_catalog_ready) {
+                match tokio::time::timeout(Duration::from_secs(2), bus_rx.recv()).await {
+                    Ok(Ok(crate::bus::BusEvent::LoginCompleted(login))) => {
+                        if login.success {
+                            login_success_events += 1;
+                        } else {
+                            login_failure_events += 1;
+                        }
+                        assert!(login.success, "unexpected failed login event: {login:?}");
+                        assert_eq!(login.provider, "Cerebras");
+                        assert!(login.message.contains("Cerebras API key saved."));
+                        let expected_path = crate::storage::app_config_dir()
+                            .unwrap()
+                            .join("cerebras.env");
+                        assert!(
+                            login
+                                .message
+                                .contains(&format!("Stored at {}.", expected_path.display())),
+                            "{}",
+                            login.message
+                        );
+                        assert!(login.message.contains("Fetching models now."));
+                        assert!(!login.message.contains("did not switch models"));
+                        app.handle_login_completed(login);
+                        saw_saved = true;
+                    }
+                    Ok(Ok(crate::bus::BusEvent::UiActivity(activity))) => {
+                        if activity.message.contains("Auth Model Catalog Warning") {
+                            catalog_warning_events += 1;
+                        }
+                        assert!(
+                            !activity.message.contains("Auth Model Catalog Warning"),
+                            "unexpected warning activity: {}",
+                            activity.message
+                        );
+                        assert!(
+                            !activity.message.contains("did not switch models"),
+                            "unexpected degraded activity: {}",
+                            activity.message
+                        );
+                        if activity.message.contains("Model Discovery Started") {
+                            saw_catalog_started = true;
+                        }
+                        super::local::handle_bus_event(
+                            &mut app,
+                            Ok(crate::bus::BusEvent::UiActivity(activity)),
+                        );
+                    }
+                    Ok(Ok(event @ crate::bus::BusEvent::ProviderModelActivated { .. })) => {
+                        activation_events += 1;
+                        if let crate::bus::BusEvent::ProviderModelActivated {
+                            model,
+                            provider_key,
+                            message,
+                            ..
+                        } = &event
+                        {
+                            assert_eq!(model, "qwen-3-235b-a22b-instruct-2507");
+                            assert_eq!(provider_key.as_deref(), Some("cerebras"));
+                            assert!(message.contains("Cerebras is ready."), "{message}");
+                            assert!(!message.contains("wrong-profile-first"), "{message}");
+                        }
+                        super::local::handle_bus_event(&mut app, Ok(event));
+                        saw_activation = true;
+                    }
+                    Ok(Ok(event @ crate::bus::BusEvent::AuthCatalogRefreshReady)) => {
+                        super::local::handle_bus_event(&mut app, Ok(event));
+                        saw_catalog_ready = true;
+                    }
+                    Ok(Ok(_)) => {}
+                    other => panic!("expected local Cerebras auth lifecycle event, got {other:?}"),
+                }
+            }
+        });
+
+        while let Ok(event) = bus_rx.try_recv() {
+            match event {
+                crate::bus::BusEvent::LoginCompleted(login) => {
                     if login.success {
                         login_success_events += 1;
                     } else {
-                        login_failure_events += 1;
+                        panic!("late failed login event after successful auth: {login:?}");
                     }
-                    assert!(login.success, "unexpected failed login event: {login:?}");
-                    assert_eq!(login.provider, "Cerebras");
-                    assert!(login.message.contains("Cerebras API key saved."));
-                    let expected_path = crate::storage::app_config_dir()
-                        .unwrap()
-                        .join("cerebras.env");
-                    assert!(
-                        login
-                            .message
-                            .contains(&format!("Stored at {}.", expected_path.display())),
-                        "{}",
-                        login.message
-                    );
-                    assert!(login.message.contains("Fetching models now."));
-                    assert!(!login.message.contains("did not switch models"));
-                    app.handle_login_completed(login);
-                    saw_saved = true;
                 }
-                Ok(Ok(crate::bus::BusEvent::UiActivity(activity))) => {
+                crate::bus::BusEvent::UiActivity(activity) => {
                     if activity.message.contains("Auth Model Catalog Warning") {
-                        catalog_warning_events += 1;
+                        panic!(
+                            "late warning activity after successful auth: {}",
+                            activity.message
+                        );
                     }
-                    assert!(
-                        !activity.message.contains("Auth Model Catalog Warning"),
-                        "unexpected warning activity: {}",
-                        activity.message
-                    );
                     assert!(
                         !activity.message.contains("did not switch models"),
-                        "unexpected degraded activity: {}",
+                        "late degraded activity after successful auth: {}",
                         activity.message
                     );
-                    if activity.message.contains("Model Discovery Started") {
-                        saw_catalog_started = true;
-                    }
-                    super::local::handle_bus_event(
-                        &mut app,
-                        Ok(crate::bus::BusEvent::UiActivity(activity)),
-                    );
                 }
-                Ok(Ok(event @ crate::bus::BusEvent::ProviderModelActivated { .. })) => {
+                crate::bus::BusEvent::ProviderModelActivated {
+                    model,
+                    provider_key,
+                    message,
+                    ..
+                } => {
                     activation_events += 1;
-                    if let crate::bus::BusEvent::ProviderModelActivated {
-                        model,
-                        provider_key,
-                        message,
-                        ..
-                    } = &event
-                    {
-                        assert_eq!(model, "qwen-3-235b-a22b-instruct-2507");
-                        assert_eq!(provider_key.as_deref(), Some("cerebras"));
-                        assert!(message.contains("Cerebras is ready."), "{message}");
-                        assert!(!message.contains("wrong-profile-first"), "{message}");
-                    }
-                    super::local::handle_bus_event(&mut app, Ok(event));
-                    saw_activation = true;
+                    assert_eq!(model, "qwen-3-235b-a22b-instruct-2507");
+                    assert_eq!(provider_key.as_deref(), Some("cerebras"));
+                    assert!(message.contains("Cerebras is ready."), "{message}");
                 }
-                Ok(Ok(event @ crate::bus::BusEvent::AuthCatalogRefreshReady)) => {
+                event @ crate::bus::BusEvent::AuthCatalogRefreshReady => {
                     super::local::handle_bus_event(&mut app, Ok(event));
-                    saw_catalog_ready = true;
                 }
-                Ok(Ok(_)) => {}
-                other => panic!("expected local Cerebras auth lifecycle event, got {other:?}"),
+                _ => {}
             }
         }
-    });
 
-    while let Ok(event) = bus_rx.try_recv() {
-        match event {
-            crate::bus::BusEvent::LoginCompleted(login) => {
-                if login.success {
-                    login_success_events += 1;
-                } else {
-                    panic!("late failed login event after successful auth: {login:?}");
-                }
-            }
-            crate::bus::BusEvent::UiActivity(activity) => {
-                if activity.message.contains("Auth Model Catalog Warning") {
-                    panic!(
-                        "late warning activity after successful auth: {}",
-                        activity.message
-                    );
-                }
-                assert!(
-                    !activity.message.contains("did not switch models"),
-                    "late degraded activity after successful auth: {}",
-                    activity.message
-                );
-            }
-            crate::bus::BusEvent::ProviderModelActivated {
-                model,
-                provider_key,
-                message,
-                ..
-            } => {
-                activation_events += 1;
-                assert_eq!(model, "qwen-3-235b-a22b-instruct-2507");
-                assert_eq!(provider_key.as_deref(), Some("cerebras"));
-                assert!(message.contains("Cerebras is ready."), "{message}");
-            }
-            event @ crate::bus::BusEvent::AuthCatalogRefreshReady => {
-                super::local::handle_bus_event(&mut app, Ok(event));
-            }
-            _ => {}
-        }
-    }
-
-    assert_eq!(refreshes.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        login_success_events, 1,
-        "expected exactly one successful login event"
-    );
-    assert_eq!(
-        login_failure_events, 0,
-        "happy auth must not publish failed login events"
-    );
-    assert_eq!(
-        catalog_warning_events, 0,
-        "happy auth must not publish catalog warnings"
-    );
-    assert_eq!(
-        activation_events, 1,
-        "expected exactly one provider activation event"
-    );
-    assert_eq!(
-        app.session.model.as_deref(),
-        Some("qwen-3-235b-a22b-instruct-2507")
-    );
-    assert_eq!(app.session.provider_key.as_deref(), Some("cerebras"));
-    assert_eq!(
-        set_model_requests.lock().unwrap().as_slice(),
-        ["cerebras:qwen-3-235b-a22b-instruct-2507"],
-        "post-login activation must preserve the authenticated Cerebras route instead of switching a bare model"
-    );
-    let transcript = app
-        .display_messages
-        .iter()
-        .map(|message| message.content.as_str())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    for forbidden in [
-        "Auth Model Catalog Warning",
-        "did not switch models",
-        "contained no selectable",
-        "Saved the API key and fetched the model catalog, but",
-        "Login: Cerebras failed",
-        "wrong-profile-first",
-    ] {
-        assert!(
-            !transcript.contains(forbidden),
-            "transcript contained forbidden degraded-success marker `{forbidden}`:\n{transcript}"
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            login_success_events, 1,
+            "expected exactly one successful login event"
         );
-    }
+        assert_eq!(
+            login_failure_events, 0,
+            "happy auth must not publish failed login events"
+        );
+        assert_eq!(
+            catalog_warning_events, 0,
+            "happy auth must not publish catalog warnings"
+        );
+        assert_eq!(
+            activation_events, 1,
+            "expected exactly one provider activation event"
+        );
+        assert_eq!(
+            app.session.model.as_deref(),
+            Some("qwen-3-235b-a22b-instruct-2507")
+        );
+        assert_eq!(app.session.provider_key.as_deref(), Some("cerebras"));
+        assert_eq!(
+            set_model_requests.lock().unwrap().as_slice(),
+            ["cerebras:qwen-3-235b-a22b-instruct-2507"],
+            "post-login activation must preserve the authenticated Cerebras route instead of switching a bare model"
+        );
+        let transcript = app
+            .display_messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        for forbidden in [
+            "Auth Model Catalog Warning",
+            "did not switch models",
+            "contained no selectable",
+            "Saved the API key and fetched the model catalog, but",
+            "Login: Cerebras failed",
+            "wrong-profile-first",
+        ] {
+            assert!(
+                !transcript.contains(forbidden),
+                "transcript contained forbidden degraded-success marker `{forbidden}`:\n{transcript}"
+            );
+        }
 
-    set_model_requests.lock().unwrap().clear();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should open after Cerebras auth");
-    let qwen_entry = picker
-        .entries
-        .iter()
-        .find(|entry| entry.name == "qwen-3-235b-a22b-instruct-2507")
-        .expect("selected Cerebras model should be visible in /model");
-    assert_eq!(
-        picker
+        set_model_requests.lock().unwrap().clear();
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should open after Cerebras auth");
+        let qwen_entry = picker
             .entries
             .iter()
-            .filter(|entry| entry.name == "qwen-3-235b-a22b-instruct-2507")
-            .count(),
-        1,
-        "Cerebras model picker should not show duplicate rows for the selected model"
-    );
-    assert!(qwen_entry.options.iter().any(|route| {
-        route.provider == "Cerebras"
-            && route.api_method == "openai-compatible:cerebras"
-            && route.available
-    }));
-    assert!(
-        !qwen_entry
-            .options
-            .iter()
-            .any(|route| route.api_method == "openai-compatible"),
-        "generic direct route should be de-duplicated in favor of the Cerebras profile route"
-    );
-    let llama_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "llama3.1-8b")
-        .expect("alternate Cerebras model should be visible in /model");
-    let llama_entry = &picker.entries[llama_idx];
-    assert_eq!(
-        picker
-            .entries
-            .iter()
-            .filter(|entry| entry.name == "llama3.1-8b")
-            .count(),
-        1,
-        "Cerebras model picker should not show duplicate rows for alternate models"
-    );
-    assert!(llama_entry.options.iter().any(|route| {
-        route.provider == "Cerebras"
-            && route.api_method == "openai-compatible:cerebras"
-            && route.available
-    }));
-    let llama_cerebras_option = llama_entry
-        .options
-        .iter()
-        .position(|route| {
+            .find(|entry| entry.name == "qwen-3-235b-a22b-instruct-2507")
+            .expect("selected Cerebras model should be visible in /model");
+        assert_eq!(
+            picker
+                .entries
+                .iter()
+                .filter(|entry| entry.name == "qwen-3-235b-a22b-instruct-2507")
+                .count(),
+            1,
+            "Cerebras model picker should not show duplicate rows for the selected model"
+        );
+        assert!(qwen_entry.options.iter().any(|route| {
             route.provider == "Cerebras"
                 && route.api_method == "openai-compatible:cerebras"
                 && route.available
-        })
-        .expect("alternate model should expose its authenticated Cerebras route");
-    assert!(
-        !llama_entry
+        }));
+        assert!(
+            !qwen_entry
+                .options
+                .iter()
+                .any(|route| route.api_method == "openai-compatible"),
+            "generic direct route should be de-duplicated in favor of the Cerebras profile route"
+        );
+        let llama_idx = picker
+            .entries
+            .iter()
+            .position(|entry| entry.name == "llama3.1-8b")
+            .expect("alternate Cerebras model should be visible in /model");
+        let llama_entry = &picker.entries[llama_idx];
+        assert_eq!(
+            picker
+                .entries
+                .iter()
+                .filter(|entry| entry.name == "llama3.1-8b")
+                .count(),
+            1,
+            "Cerebras model picker should not show duplicate rows for alternate models"
+        );
+        assert!(llama_entry.options.iter().any(|route| {
+            route.provider == "Cerebras"
+                && route.api_method == "openai-compatible:cerebras"
+                && route.available
+        }));
+        let llama_cerebras_option = llama_entry
             .options
             .iter()
-            .any(|route| route.api_method == "openai-compatible"),
-        "generic direct route should be de-duplicated in favor of the Cerebras profile route"
-    );
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&idx| idx == llama_idx)
-        .expect("alternate Cerebras model should be selectable in filtered picker list");
+            .position(|route| {
+                route.provider == "Cerebras"
+                    && route.api_method == "openai-compatible:cerebras"
+                    && route.available
+            })
+            .expect("alternate model should expose its authenticated Cerebras route");
+        assert!(
+            !llama_entry
+                .options
+                .iter()
+                .any(|route| route.api_method == "openai-compatible"),
+            "generic direct route should be de-duplicated in favor of the Cerebras profile route"
+        );
+        let filtered_pos = picker
+            .filtered
+            .iter()
+            .position(|&idx| idx == llama_idx)
+            .expect("alternate Cerebras model should be selectable in filtered picker list");
 
-    let picker = app.inline_interactive_state.as_mut().unwrap();
-    picker.selected = filtered_pos;
-    picker.entries[llama_idx].selected_option = llama_cerebras_option;
-    picker.column = picker.max_navigable_column();
-    app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("Cerebras picker selection should switch models");
+        let picker = app.inline_interactive_state.as_mut().unwrap();
+        picker.selected = filtered_pos;
+        picker.entries[llama_idx].selected_option = llama_cerebras_option;
+        picker.column = picker.max_navigable_column();
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::empty())
+            .expect("Cerebras picker selection should switch models");
 
-    assert_eq!(app.session.model.as_deref(), Some("llama3.1-8b"));
-    assert_eq!(app.session.provider_key.as_deref(), Some("cerebras"));
-    assert_eq!(app.provider.model(), "llama3.1-8b");
-    assert_eq!(
-        set_model_requests.lock().unwrap().as_slice(),
-        ["cerebras:llama3.1-8b"],
-        "model picker must route post-auth switches through the authenticated Cerebras profile"
-    );
+        assert_eq!(app.session.model.as_deref(), Some("llama3.1-8b"));
+        assert_eq!(app.session.provider_key.as_deref(), Some("cerebras"));
+        assert_eq!(app.provider.model(), "llama3.1-8b");
+        assert_eq!(
+            set_model_requests.lock().unwrap().as_slice(),
+            ["cerebras:llama3.1-8b"],
+            "model picker must route post-auth switches through the authenticated Cerebras profile"
+        );
+    });
 }
 
 #[test]
@@ -1258,114 +1261,118 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
 
 #[test]
 fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let calls = StdArc::new(AtomicUsize::new(0));
-    let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
-        calls: StdArc::clone(&calls),
-        route_count: 2,
-        delay: Duration::from_millis(75),
+        let calls = StdArc::new(AtomicUsize::new(0));
+        let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
+            calls: StdArc::clone(&calls),
+            route_count: 2,
+            delay: Duration::from_millis(75),
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.queue_mode = false;
+        app.diff_mode = crate::config::DiffDisplayMode::Inline;
+
+        app.open_model_picker();
+
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("loading picker should open immediately");
+        assert_eq!(picker.entries.len(), 1);
+        assert_eq!(picker.entries[0].name, "counting-a");
+        assert_eq!(picker.entries[0].options[0].detail, "simplified catalog");
+        assert!(app.pending_model_picker_load.is_some());
+        assert_eq!(
+            app.status_notice(),
+            Some("Updating model routes…".to_string())
+        );
+
+        wait_for_model_picker_load(&mut app);
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("hydrated picker should still be open");
+        assert!(picker.entries.len() >= 2);
+        assert_eq!(app.status_notice(), Some("Model list updated".to_string()));
     });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    app.queue_mode = false;
-    app.diff_mode = crate::config::DiffDisplayMode::Inline;
-
-    app.open_model_picker();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("loading picker should open immediately");
-    assert_eq!(picker.entries.len(), 1);
-    assert_eq!(picker.entries[0].name, "counting-a");
-    assert_eq!(picker.entries[0].options[0].detail, "simplified catalog");
-    assert!(app.pending_model_picker_load.is_some());
-    assert_eq!(
-        app.status_notice(),
-        Some("Updating model routes…".to_string())
-    );
-
-    wait_for_model_picker_load(&mut app);
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("hydrated picker should still be open");
-    assert!(picker.entries.len() >= 2);
-    assert_eq!(app.status_notice(), Some("Model list updated".to_string()));
 }
 
 #[test]
 fn test_model_picker_state_space_preserves_provider_labels_after_route_hydration() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let provider: Arc<dyn Provider> = Arc::new(MixedModelRoutesProvider {
-        model: StdArc::new(StdMutex::new("gpt-5.5".to_string())),
-    });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    app.queue_mode = false;
-    app.diff_mode = crate::config::DiffDisplayMode::Inline;
-    app.recent_authenticated_provider = Some(("chutes".to_string(), Instant::now()));
+        let provider: Arc<dyn Provider> = Arc::new(MixedModelRoutesProvider {
+            model: StdArc::new(StdMutex::new("gpt-5.5".to_string())),
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.queue_mode = false;
+        app.diff_mode = crate::config::DiffDisplayMode::Inline;
+        app.recent_authenticated_provider = Some(("chutes".to_string(), Instant::now()));
 
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("hydrated mixed-provider model picker should be open");
-    let mut routes_by_model = std::collections::BTreeMap::new();
-    for entry in &picker.entries {
-        let route = entry
-            .active_option()
-            .expect("model picker entry should have an active route");
-        routes_by_model.insert(
-            entry.name.clone(),
-            (route.provider.clone(), route.api_method.clone()),
-        );
-    }
-
-    // Models with reasoning-effort support expand into effort rows (issue
-    // #458); the hydrated route must be preserved on each variant.
-    assert_eq!(
-        routes_by_model.get("gpt-5.5 (high)"),
-        Some(&("OpenAI".to_string(), "openai-oauth".to_string()))
-    );
-    assert_eq!(
-        routes_by_model.get("claude-opus-4-6 (high)"),
-        Some(&("Anthropic".to_string(), "claude-oauth".to_string()))
-    );
-    assert_eq!(
-        routes_by_model.get("Qwen/Qwen3-Coder-480B-A35B-Instruct"),
-        Some(&("Chutes".to_string(), "openai-compatible:chutes".to_string()))
-    );
-    assert_eq!(
-        routes_by_model.get("deepseek/deepseek-v4-pro (high)"),
-        Some(&("auto".to_string(), "openrouter".to_string()))
-    );
-
-    let chutes_rows = picker
-        .entries
-        .iter()
-        .filter(|entry| {
-            entry
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("hydrated mixed-provider model picker should be open");
+        let mut routes_by_model = std::collections::BTreeMap::new();
+        for entry in &picker.entries {
+            let route = entry
                 .active_option()
-                .map(|route| route.provider == "Chutes")
-                .unwrap_or(false)
-        })
-        .count();
-    assert_eq!(
-        chutes_rows, 1,
-        "opening the model list must not collapse every route to the recently authenticated direct provider: {:?}",
-        routes_by_model
-    );
+                .expect("model picker entry should have an active route");
+            routes_by_model.insert(
+                entry.name.clone(),
+                (route.provider.clone(), route.api_method.clone()),
+            );
+        }
+
+        // Models with reasoning-effort support expand into effort rows (issue
+        // #458); the hydrated route must be preserved on each variant.
+        assert_eq!(
+            routes_by_model.get("gpt-5.5 (high)"),
+            Some(&("OpenAI".to_string(), "openai-oauth".to_string()))
+        );
+        assert_eq!(
+            routes_by_model.get("claude-opus-4-6 (high)"),
+            Some(&("Anthropic".to_string(), "claude-oauth".to_string()))
+        );
+        assert_eq!(
+            routes_by_model.get("Qwen/Qwen3-Coder-480B-A35B-Instruct"),
+            Some(&("Chutes".to_string(), "openai-compatible:chutes".to_string()))
+        );
+        assert_eq!(
+            routes_by_model.get("deepseek/deepseek-v4-pro (high)"),
+            Some(&("auto".to_string(), "openrouter".to_string()))
+        );
+
+        let chutes_rows = picker
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry
+                    .active_option()
+                    .map(|route| route.provider == "Chutes")
+                    .unwrap_or(false)
+            })
+            .count();
+        assert_eq!(
+            chutes_rows, 1,
+            "opening the model list must not collapse every route to the recently authenticated direct provider: {:?}",
+            routes_by_model
+        );
+    });
 }
 
 #[test]
@@ -1406,201 +1413,209 @@ fn test_model_picker_does_not_cache_single_model_fallback() {
 
 #[test]
 fn test_local_model_picker_selection_failure_keeps_picker_open_and_shows_next_steps() {
-    let mut app = create_failing_model_switch_test_app();
+    with_local_picker_policy_home(|| {
+        let mut app = create_failing_model_switch_test_app();
 
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
-    assert!(app.inline_interactive_state.is_some());
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
+        assert!(app.inline_interactive_state.is_some());
 
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("enter should be handled");
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .expect("enter should be handled");
 
-    assert!(
-        app.inline_interactive_state.is_some(),
-        "picker should remain open so the user can choose another model"
-    );
-    assert_eq!(app.status_notice(), Some("Model switch failed".to_string()));
+        assert!(
+            app.inline_interactive_state.is_some(),
+            "picker should remain open so the user can choose another model"
+        );
+        assert_eq!(app.status_notice(), Some("Model switch failed".to_string()));
 
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "error");
-    assert!(last.content.contains("credentials expired"));
-    assert!(last.content.contains("/model"));
-    assert!(last.content.contains("/login"));
-    assert!(last.content.contains("/account"));
+        let last = app.display_messages.last().expect("display message");
+        assert_eq!(last.role, "error");
+        assert!(last.content.contains("credentials expired"));
+        assert!(last.content.contains("/model"));
+        assert!(last.content.contains("/login"));
+        assert!(last.content.contains("/account"));
+    });
 }
 
 #[test]
 fn test_login_completed_spawns_auth_refresh_when_runtime_is_available() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let started = StdArc::new(AtomicBool::new(false));
-    let completed = StdArc::new(AtomicBool::new(false));
-    let provider: Arc<dyn Provider> = Arc::new(AsyncAuthRefreshingMockProvider {
-        started: StdArc::clone(&started),
-        completed: StdArc::clone(&completed),
-        delay: Duration::from_millis(150),
-    });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    app.queue_mode = false;
-    app.diff_mode = crate::config::DiffDisplayMode::Inline;
+        let started = StdArc::new(AtomicBool::new(false));
+        let completed = StdArc::new(AtomicBool::new(false));
+        let provider: Arc<dyn Provider> = Arc::new(AsyncAuthRefreshingMockProvider {
+            started: StdArc::clone(&started),
+            completed: StdArc::clone(&completed),
+            delay: Duration::from_millis(150),
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        app.queue_mode = false;
+        app.diff_mode = crate::config::DiffDisplayMode::Inline;
 
-    let _guard = rt.enter();
-    let start = Instant::now();
-    app.handle_login_completed(crate::bus::LoginCompleted {
-        provider: "openrouter".to_string(),
-        success: true,
-        message: "OpenRouter ready".to_string(),
-    });
-    let elapsed = start.elapsed();
+        let _guard = rt.enter();
+        let start = Instant::now();
+        app.handle_login_completed(crate::bus::LoginCompleted {
+            provider: "openrouter".to_string(),
+            success: true,
+            message: "OpenRouter ready".to_string(),
+        });
+        let elapsed = start.elapsed();
 
-    assert!(
-        elapsed < Duration::from_millis(100),
-        "login completion should not block on auth refresh, took {:?}",
-        elapsed
-    );
-
-    let wait_start = Instant::now();
-    while !started.load(Ordering::SeqCst) || !completed.load(Ordering::SeqCst) {
         assert!(
-            wait_start.elapsed() < Duration::from_secs(2),
-            "background auth refresh did not complete"
+            elapsed < Duration::from_millis(100),
+            "login completion should not block on auth refresh, took {:?}",
+            elapsed
         );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+
+        let wait_start = Instant::now();
+        while !started.load(Ordering::SeqCst) || !completed.load(Ordering::SeqCst) {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(2),
+                "background auth refresh did not complete"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
 }
 
 #[test]
 fn test_model_picker_waits_for_async_post_login_catalog_activation() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    with_local_picker_policy_home(|| {
+        ensure_test_jcode_home_if_unset();
+        clear_persisted_test_ui_state();
+        crate::tui::ui::clear_test_render_state_for_tests();
 
-    let logged_in = StdArc::new(StdMutex::new(false));
-    let provider: Arc<dyn Provider> = Arc::new(AuthRefreshingMockProvider {
-        logged_in: StdArc::clone(&logged_in),
-    });
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
-    let mut app = App::new_for_test_harness(provider, registry);
-    let mut bus_rx = crate::bus::Bus::global().subscribe();
-
-    {
-        let _guard = rt.enter();
-        app.handle_login_completed(crate::bus::LoginCompleted {
-            provider: "auto-import".to_string(),
-            success: true,
-            message: "Imported existing logins".to_string(),
+        let logged_in = StdArc::new(StdMutex::new(false));
+        let provider: Arc<dyn Provider> = Arc::new(AuthRefreshingMockProvider {
+            logged_in: StdArc::clone(&logged_in),
         });
-        app.open_model_picker();
-    }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
+        let mut app = App::new_for_test_harness(provider, registry);
+        let mut bus_rx = crate::bus::Bus::global().subscribe();
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("loading model picker should be open");
-    assert_eq!(picker.entries.len(), 1);
-    assert!(
-        picker.entries[0].options[0]
-            .detail
-            .contains("updating model list")
-    );
-    // The single loading row labels the *current* model (which may legitimately
-    // still be the pre-import one until async activation lands), so check the
-    // route metadata: the stale pre-import catalog route must not be shown as a
-    // selectable ready entry.
-    assert!(
-        !picker
-            .entries
-            .iter()
-            .flat_map(|entry| entry.options.iter())
-            .any(|option| option.api_method == "openai-oauth"),
-        "the stale pre-import catalog must not be presented as ready"
-    );
+        {
+            let _guard = rt.enter();
+            app.handle_login_completed(crate::bus::LoginCompleted {
+                provider: "auto-import".to_string(),
+                success: true,
+                message: "Imported existing logins".to_string(),
+            });
+            app.open_model_picker();
+        }
 
-    let ready = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let event = bus_rx.recv().await.expect("auth catalog event");
-                if matches!(event, crate::bus::BusEvent::AuthCatalogRefreshReady) {
-                    break event;
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("loading model picker should be open");
+        assert_eq!(picker.entries.len(), 1);
+        assert!(
+            picker.entries[0].options[0]
+                .detail
+                .contains("updating model list")
+        );
+        // The single loading row labels the *current* model (which may legitimately
+        // still be the pre-import one until async activation lands), so check the
+        // route metadata: the stale pre-import catalog route must not be shown as a
+        // selectable ready entry.
+        assert!(
+            !picker
+                .entries
+                .iter()
+                .flat_map(|entry| entry.options.iter())
+                .any(|option| option.api_method == "openai-oauth"),
+            "the stale pre-import catalog must not be presented as ready"
+        );
+
+        let ready = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let event = bus_rx.recv().await.expect("auth catalog event");
+                    if matches!(event, crate::bus::BusEvent::AuthCatalogRefreshReady) {
+                        break event;
+                    }
                 }
-            }
-        })
-        .await
-        .expect("post-login activation should finish")
-    });
-    assert!(crate::tui::app::local::handle_bus_event(
-        &mut app,
-        Ok(ready)
-    ));
-    assert!(*logged_in.lock().unwrap());
-    wait_for_model_picker_load(&mut app);
+            })
+            .await
+            .expect("post-login activation should finish")
+        });
+        assert!(crate::tui::app::local::handle_bus_event(
+            &mut app,
+            Ok(ready)
+        ));
+        assert!(*logged_in.lock().unwrap());
+        wait_for_model_picker_load(&mut app);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should refresh in place");
-    assert!(
-        picker
-            .entries
-            .iter()
-            .any(|entry| entry.name == "claude-opus-4.6")
-    );
-    assert!(
-        picker
-            .entries
-            .iter()
-            .any(|entry| entry.name == "grok-code-fast-1")
-    );
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should refresh in place");
+        assert!(
+            picker
+                .entries
+                .iter()
+                .any(|entry| entry.name == "claude-opus-4.6")
+        );
+        assert!(
+            picker
+                .entries
+                .iter()
+                .any(|entry| entry.name == "grok-code-fast-1")
+        );
+    });
 }
 
 #[test]
 fn test_login_completed_surfaces_new_provider_models_in_local_model_picker() {
-    let mut app = create_auth_refresh_test_app();
+    with_local_picker_policy_home(|| {
+        let mut app = create_auth_refresh_test_app();
 
-    app.handle_login_completed(crate::bus::LoginCompleted {
+        app.handle_login_completed(crate::bus::LoginCompleted {
         provider: "copilot".to_string(),
         success: true,
         message: "Authenticated as **octocat** via GitHub Copilot.\n\nCopilot models are now available in `/model`."
             .to_string(),
     });
 
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should be open");
 
-    let copilot_entry = picker
-        .entries
-        .iter()
-        .find(|entry| entry.name == "claude-opus-4.6")
-        .expect("copilot model should be shown after login");
-
-    assert!(
-        picker
+        let copilot_entry = picker
             .entries
             .iter()
-            .any(|entry| entry.name == "grok-code-fast-1"),
-        "all newly available Copilot models should appear in /model"
-    );
-    assert!(copilot_entry.options.iter().any(|route| {
-        route.provider == "Copilot" && route.api_method == "copilot" && route.available
-    }));
+            .find(|entry| entry.name == "claude-opus-4.6")
+            .expect("copilot model should be shown after login");
 
-    assert!(
+        assert!(
+            picker
+                .entries
+                .iter()
+                .any(|entry| entry.name == "grok-code-fast-1"),
+            "all newly available Copilot models should appear in /model"
+        );
+        assert!(copilot_entry.options.iter().any(|route| {
+            route.provider == "Copilot" && route.api_method == "copilot" && route.available
+        }));
+
+        assert!(
         picker.entries[0]
             .options
             .iter()
             .any(|route| route.provider == "Copilot" && route.detail.contains("recently added")),
         "recently authenticated provider should be prioritized and marked in /model"
     );
+    });
 }
 
 #[derive(Clone)]
@@ -1778,314 +1793,296 @@ fn test_azure_login_completion_switches_local_model_without_completion() {
 
 #[test]
 fn test_local_model_picker_surfaces_antigravity_models_from_multiprovider() {
-    let mut app = create_antigravity_picker_test_app();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+    with_local_picker_policy_home(|| {
+        let mut app = create_antigravity_picker_test_app();
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should be open");
 
-    let antigravity_entry = picker
-        .entries
-        .iter()
-        .find(|entry| entry.name == "claude-sonnet-4-6")
-        .expect("antigravity model should be shown after login");
+        let antigravity_entry = picker
+            .entries
+            .iter()
+            .find(|entry| entry.name == "claude-sonnet-4-6")
+            .expect("antigravity model should be shown after login");
 
-    assert!(antigravity_entry.options.iter().any(|route| {
-        route.provider == "Antigravity" && route.api_method == "cli" && route.available
-    }));
+        assert!(antigravity_entry.options.iter().any(|route| {
+            route.provider == "Antigravity" && route.api_method == "cli" && route.available
+        }));
+    });
 }
 
 #[test]
 fn test_local_antigravity_model_picker_selection_preserves_antigravity_provider() {
-    let mut app = create_antigravity_picker_test_app();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+    with_local_picker_policy_home(|| {
+        let mut app = create_antigravity_picker_test_app();
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("model picker should be open");
 
-    let model_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "claude-sonnet-4-6")
-        .expect("antigravity model should be in picker");
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == model_idx)
-        .expect("antigravity model should be in filtered list");
+        let model_idx = picker
+            .entries
+            .iter()
+            .position(|entry| entry.name == "claude-sonnet-4-6")
+            .expect("antigravity model should be in picker");
+        let filtered_pos = picker
+            .filtered
+            .iter()
+            .position(|&i| i == model_idx)
+            .expect("antigravity model should be in filtered list");
 
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
+        app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .unwrap();
 
-    assert_eq!(app.provider.name(), "Antigravity");
-    assert_eq!(app.provider.model(), "claude-sonnet-4-6");
-    assert!(app.inline_interactive_state.is_none());
-}
-
-#[test]
-fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
-    let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-    let model_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "gpt-5.4 (high)")
-        .expect("openrouter-backed OpenAI effort entry should be in picker");
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == model_idx)
-        .expect("entry should be in filtered list");
-
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("model picker selection should succeed");
-
-    assert_eq!(
-        set_model_calls.lock().unwrap().as_slice(),
-        ["openai/gpt-5.4@OpenAI"]
-    );
+        assert_eq!(app.provider.name(), "Antigravity");
+        assert_eq!(app.provider.model(), "claude-sonnet-4-6");
+        assert!(app.inline_interactive_state.is_none());
+    });
 }
 
 #[test]
 fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_prefix() {
-    let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+    with_local_picker_policy_home(|| {
+        let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
 
-    app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("agent model picker should be open");
-    let model_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "gpt-5.4 (high)")
-        .expect("openrouter-backed OpenAI effort entry should be in picker");
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == model_idx)
-        .expect("entry should be in filtered list");
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("agent model picker should be open");
+        let model_idx = picker
+            .entries
+            .iter()
+            .position(|entry| entry.name == "gpt-5.4 (high)")
+            .expect("openrouter-backed OpenAI effort entry should be in picker");
+        let filtered_pos = picker
+            .filtered
+            .iter()
+            .position(|&i| i == model_idx)
+            .expect("entry should be in filtered list");
 
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("agent model picker selection should succeed");
+        app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .expect("agent model picker selection should succeed");
 
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(
-        last.content.contains("openai/gpt-5.4@OpenAI"),
-        "message should show normalized saved spec, got: {}",
-        last.content
-    );
+        let last = app.display_messages.last().expect("display message");
+        assert_eq!(last.role, "system");
+        assert!(
+            last.content.contains("openai/gpt-5.4@OpenAI"),
+            "message should show normalized saved spec, got: {}",
+            last.content
+        );
+    });
 }
 
 #[test]
 fn test_local_model_picker_render_shows_antigravity_models_exactly_as_user_sees_them() {
-    let mut app = create_antigravity_picker_test_app();
-    app.display_messages = vec![DisplayMessage::system("seed render state")];
-    app.bump_display_messages_version();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+    with_local_picker_policy_home(|| {
+        let mut app = create_antigravity_picker_test_app();
+        app.display_messages = vec![DisplayMessage::system("seed render state")];
+        app.bump_display_messages_version();
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let render_filtered = |app: &mut App, filter: &str| {
-        let picker = app
-            .inline_interactive_state
-            .as_mut()
-            .expect("model picker should be open");
-        picker.filter = filter.to_string();
-        App::apply_inline_interactive_filter(picker);
-        let _render_lock = scroll_render_test_lock();
-        let backend = ratatui::backend::TestBackend::new(90, 14);
-        let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
-        render_and_snap(app, &mut terminal)
-    };
-    let claude_text = render_filtered(&mut app, "claude-sonnet-4-6");
-    let gpt_text = render_filtered(&mut app, "gpt-oss-120b-medium");
+        let render_filtered = |app: &mut App, filter: &str| {
+            let picker = app
+                .inline_interactive_state
+                .as_mut()
+                .expect("model picker should be open");
+            picker.filter = filter.to_string();
+            App::apply_inline_interactive_filter(picker);
+            let _render_lock = scroll_render_test_lock();
+            let backend = ratatui::backend::TestBackend::new(90, 14);
+            let mut terminal =
+                ratatui::Terminal::new(backend).expect("failed to create test terminal");
+            render_and_snap(app, &mut terminal)
+        };
+        let claude_text = render_filtered(&mut app, "claude-sonnet-4-6");
+        let gpt_text = render_filtered(&mut app, "gpt-oss-120b-medium");
 
-    assert!(
-        claude_text.contains("▸ Claude Sonnet 4.6") && claude_text.contains("↑↓ choose"),
-        "rendered /model suggestions should show the selected row and navigation, got:
+        assert!(
+            claude_text.contains("▸ Claude Sonnet 4.6") && claude_text.contains("↑↓ choose"),
+            "rendered /model suggestions should show the selected row and navigation, got:
 {}",
-        claude_text
-    );
-    assert!(
-        claude_text.contains("Claude Sonnet 4.6"),
-        "rendered /model view should show the Antigravity Claude row, got:
+            claude_text
+        );
+        assert!(
+            claude_text.contains("Claude Sonnet 4.6"),
+            "rendered /model view should show the Antigravity Claude row, got:
 {}",
-        claude_text
-    );
-    assert!(
-        gpt_text.contains("gpt-oss-120b-medium"),
-        "rendered /model view should show the Antigravity GPT row, got:
+            claude_text
+        );
+        assert!(
+            gpt_text.contains("gpt-oss-120b-medium"),
+            "rendered /model view should show the Antigravity GPT row, got:
 {}",
-        gpt_text
-    );
-    assert!(
-        claude_text.contains("Antigravity") && gpt_text.contains("Antigravity"),
-        "rendered /model view should show the Antigravity provider column, got:
+            gpt_text
+        );
+        assert!(
+            claude_text.contains("Antigravity") && gpt_text.contains("Antigravity"),
+            "rendered /model view should show the Antigravity provider column, got:
 Claude:
 {}
 GPT:
 {}",
-        claude_text,
-        gpt_text
-    );
-    assert!(
-        claude_text.contains("cli") && gpt_text.contains("cli"),
-        "rendered /model view should show the route transport column, got:
+            claude_text,
+            gpt_text
+        );
+        assert!(
+            claude_text.contains("cli") && gpt_text.contains("cli"),
+            "rendered /model view should show the route transport column, got:
 Claude:
 {}
 GPT:
 {}",
-        claude_text,
-        gpt_text
-    );
+            claude_text,
+            gpt_text
+        );
+    });
 }
 
 #[test]
 fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
-    let mut app = create_login_smoke_model_app();
-    app.display_messages = vec![DisplayMessage::system("seed render state")];
-    app.bump_display_messages_version();
-    app.open_model_picker();
-    wait_for_model_picker_load(&mut app);
+    with_local_picker_policy_home(|| {
+        let mut app = create_login_smoke_model_app();
+        app.display_messages = vec![DisplayMessage::system("seed render state")];
+        app.bump_display_messages_version();
+        app.open_model_picker();
+        wait_for_model_picker_load(&mut app);
 
-    let render_filtered = |app: &mut App, filter: &str| {
-        let picker = app
-            .inline_interactive_state
-            .as_mut()
-            .expect("model picker should be open");
-        picker.filter = filter.to_string();
-        App::apply_inline_interactive_filter(picker);
-        let _render_lock = scroll_render_test_lock();
-        let backend = ratatui::backend::TestBackend::new(180, 48);
-        let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
-        render_and_snap(app, &mut terminal)
-    };
+        let render_filtered = |app: &mut App, filter: &str| {
+            let picker = app
+                .inline_interactive_state
+                .as_mut()
+                .expect("model picker should be open");
+            picker.filter = filter.to_string();
+            App::apply_inline_interactive_filter(picker);
+            let _render_lock = scroll_render_test_lock();
+            let backend = ratatui::backend::TestBackend::new(180, 48);
+            let mut terminal =
+                ratatui::Terminal::new(backend).expect("failed to create test terminal");
+            render_and_snap(app, &mut terminal)
+        };
 
-    // Effort-capable routes now expand into multiple rows. Render focused
-    // slices so each provider remains observable without assuming the complete
-    // catalog fits in one terminal viewport.
-    let openai_text = render_filtered(&mut app, "gpt-5.4");
-    let comtegra_text = render_filtered(&mut app, "glm-51-nvfp4");
-    let copilot_text = render_filtered(&mut app, "claude-opus-4.6");
-    let deepseek_text = render_filtered(&mut app, "deepseek/deepseek-v4-pro");
-    let kimi_text = render_filtered(&mut app, "moonshotai/kimi-k2.5");
-    let openrouter_openai_text = render_filtered(&mut app, "openai/gpt-5.5");
+        // Effort-capable routes now expand into multiple rows. Render focused
+        // slices so each provider remains observable without assuming the complete
+        // catalog fits in one terminal viewport.
+        let openai_text = render_filtered(&mut app, "gpt-5.4");
+        let comtegra_text = render_filtered(&mut app, "glm-51-nvfp4");
+        let copilot_text = render_filtered(&mut app, "claude-opus-4.6");
+        let deepseek_text = render_filtered(&mut app, "deepseek/deepseek-v4-pro");
+        let kimi_text = render_filtered(&mut app, "moonshotai/kimi-k2.5");
+        let openrouter_openai_text = render_filtered(&mut app, "openai/gpt-5.5");
 
-    assert!(
-        openai_text.contains("▸ GPT-5.4") && openai_text.contains("↑↓ choose"),
-        "rendered /model suggestions should show the selected row and navigation, got:\n{}",
-        openai_text
-    );
-    assert!(
-        openai_text.contains("GPT-5.4")
-            && openai_text.contains("OpenAI")
-            && openai_text.contains("oauth")
-            && openai_text.contains("api key"),
-        "OpenAI OAuth and API-key routes should be separately visible, got:\n{}",
-        openai_text
-    );
-    let glm_row = comtegra_text
-        .lines()
-        .find(|line| line.contains("glm-51-nvfp4"))
-        .unwrap_or("");
-    assert!(
-        glm_row.contains("Comtegra GPU Cloud")
-            && glm_row.contains("api key")
-            && !glm_row.contains("copilot"),
-        "Comtegra GLM row should show its provider and API-key method, got row `{}` in:\n{}",
-        glm_row,
-        comtegra_text
-    );
-    assert!(
-        comtegra_text.contains("glm-51-nvfp4")
-            && comtegra_text.contains("Comtegra GPU Cloud")
-            && comtegra_text.contains("new"),
-        "Comtegra login route should be visible and marked new, got:\n{}",
-        comtegra_text
-    );
-    assert!(
-        copilot_text.contains("Claude Opus 4.6") && copilot_text.contains("Copilot"),
-        "Copilot route should be visible, got:\n{}",
-        copilot_text
-    );
-    assert!(
-        deepseek_text.contains("deepseek/deepseek-v4-pro") && deepseek_text.contains("openrouter"),
-        "OpenRouter route should be visible, got:\n{}",
-        deepseek_text
-    );
-    let deepseek_auto_row = deepseek_text
-        .lines()
-        .find(|line| line.contains("deepseek/deepseek-v4-pro") && line.contains("auto"))
-        .unwrap_or("");
-    let deepseek_provider_row = deepseek_text
-        .lines()
-        .find(|line| line.contains("deepseek/deepseek-v4-pro") && line.contains("DeepSeek"))
-        .unwrap_or("");
-    assert!(
-        !deepseek_auto_row.contains('★'),
-        "OpenRouter auto route should not carry the recommended marker, got row `{}` in:\n{}",
-        deepseek_auto_row,
-        deepseek_text
-    );
-    assert!(
-        !deepseek_provider_row.contains('★'),
-        "OpenRouter provider-specific routes should not carry the recommended marker, got row `{}` in:\n{}",
-        deepseek_provider_row,
-        deepseek_text
-    );
-    let kimi25_row = kimi_text
-        .lines()
-        .find(|line| line.contains("moonshotai/kimi-k2.5"))
-        .unwrap_or("");
-    assert!(
-        !kimi25_row.contains('★'),
-        "Kimi K2.5 should not be recommended, got row `{}` in:\n{}",
-        kimi25_row,
-        kimi_text
-    );
-    let openrouter_openai_row = openrouter_openai_text
-        .lines()
-        .find(|line| line.contains("openai/gpt-5.5"))
-        .unwrap_or("");
-    assert!(
-        openrouter_openai_row.contains("OpenRou")
-            && openrouter_openai_row.contains("openrouter")
-            && !openrouter_openai_row.contains("api key"),
-        "OpenRouter endpoint routes should not look like native OpenAI API-key rows, got row `{}` in:\n{}",
-        openrouter_openai_row,
-        openrouter_openai_text
-    );
-    for text in [
-        &openai_text,
-        &comtegra_text,
-        &copilot_text,
-        &deepseek_text,
-        &kimi_text,
-        &openrouter_openai_text,
-    ] {
         assert!(
-            !text.contains("(2)"),
-            "provider routes should not be hidden behind stacked option counts, got:\n{}",
-            text
+            openai_text.contains("▸ GPT-5.4") && openai_text.contains("↑↓ choose"),
+            "rendered /model suggestions should show the selected row and navigation, got:\n{}",
+            openai_text
         );
-    }
+        assert!(
+            openai_text.contains("GPT-5.4")
+                && openai_text.contains("OpenAI")
+                && openai_text.contains("oauth")
+                && openai_text.contains("api key"),
+            "OpenAI OAuth and API-key routes should be separately visible, got:\n{}",
+            openai_text
+        );
+        let glm_row = comtegra_text
+            .lines()
+            .find(|line| line.contains("glm-51-nvfp4"))
+            .unwrap_or("");
+        assert!(
+            glm_row.contains("Comtegra GPU Cloud")
+                && glm_row.contains("api key")
+                && !glm_row.contains("copilot"),
+            "Comtegra GLM row should show its provider and API-key method, got row `{}` in:\n{}",
+            glm_row,
+            comtegra_text
+        );
+        assert!(
+            comtegra_text.contains("glm-51-nvfp4")
+                && comtegra_text.contains("Comtegra GPU Cloud")
+                && comtegra_text.contains("new"),
+            "Comtegra login route should be visible and marked new, got:\n{}",
+            comtegra_text
+        );
+        assert!(
+            copilot_text.contains("Claude Opus 4.6") && copilot_text.contains("Copilot"),
+            "Copilot route should be visible, got:\n{}",
+            copilot_text
+        );
+        assert!(
+            deepseek_text.contains("deepseek/deepseek-v4-pro")
+                && deepseek_text.contains("openrouter"),
+            "OpenRouter route should be visible, got:\n{}",
+            deepseek_text
+        );
+        let deepseek_auto_row = deepseek_text
+            .lines()
+            .find(|line| line.contains("deepseek/deepseek-v4-pro") && line.contains("auto"))
+            .unwrap_or("");
+        let deepseek_provider_row = deepseek_text
+            .lines()
+            .find(|line| line.contains("deepseek/deepseek-v4-pro") && line.contains("DeepSeek"))
+            .unwrap_or("");
+        assert!(
+            !deepseek_auto_row.contains('★'),
+            "OpenRouter auto route should not carry the recommended marker, got row `{}` in:\n{}",
+            deepseek_auto_row,
+            deepseek_text
+        );
+        assert!(
+            !deepseek_provider_row.contains('★'),
+            "OpenRouter provider-specific routes should not carry the recommended marker, got row `{}` in:\n{}",
+            deepseek_provider_row,
+            deepseek_text
+        );
+        let kimi25_row = kimi_text
+            .lines()
+            .find(|line| line.contains("moonshotai/kimi-k2.5"))
+            .unwrap_or("");
+        assert!(
+            !kimi25_row.contains('★'),
+            "Kimi K2.5 should not be recommended, got row `{}` in:\n{}",
+            kimi25_row,
+            kimi_text
+        );
+        let openrouter_openai_row = openrouter_openai_text
+            .lines()
+            .find(|line| line.contains("openai/gpt-5.5"))
+            .unwrap_or("");
+        assert!(
+            openrouter_openai_row.contains("OpenRou")
+                && openrouter_openai_row.contains("openrouter")
+                && !openrouter_openai_row.contains("api key"),
+            "OpenRouter endpoint routes should not look like native OpenAI API-key rows, got row `{}` in:\n{}",
+            openrouter_openai_row,
+            openrouter_openai_text
+        );
+        for text in [
+            &openai_text,
+            &comtegra_text,
+            &copilot_text,
+            &deepseek_text,
+            &kimi_text,
+            &openrouter_openai_text,
+        ] {
+            assert!(
+                !text.contains("(2)"),
+                "provider routes should not be hidden behind stacked option counts, got:\n{}",
+                text
+            );
+        }
+    });
 }
 
 #[test]

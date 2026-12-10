@@ -86,7 +86,22 @@ fn resume_card_does_not_rewrap_or_scroll_the_underlying_session() {
 
 #[test]
 fn resume_card_stays_anchored_when_preview_bands_change() {
+    let _env_lock = crate::storage::lock_test_env();
     let _lock = crate::tui::ui::render_state_test_lock();
+    struct RestorePinnedTodos(Option<std::ffi::OsString>);
+    impl Drop for RestorePinnedTodos {
+        fn drop(&mut self) {
+            if let Some(value) = self.0.take() {
+                crate::env::set_var("JCODE_PIN_TODOS", value);
+            } else {
+                crate::env::remove_var("JCODE_PIN_TODOS");
+            }
+            crate::config::invalidate_config_cache();
+        }
+    }
+    let _restore = RestorePinnedTodos(std::env::var_os("JCODE_PIN_TODOS"));
+    crate::env::set_var("JCODE_PIN_TODOS", "1");
+    crate::config::invalidate_config_cache();
     let session = make_session("pinned-placement", "fox", false, SessionStatus::Closed);
     let id = session.id.clone();
     let mut other = session.clone();

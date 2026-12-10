@@ -68,6 +68,10 @@ fn parse_release_semver_refuses_unorderable_dev_builds() {
     assert_eq!(parse_release_semver("v0.18.4-dev (102e9750, dirty)"), None);
     assert_eq!(parse_release_semver("v0.14.2-dev (38452185, dirty)"), None);
     assert_eq!(parse_release_semver("unknown"), None);
+    assert_eq!(parse_release_semver("x.1.2"), None);
+    assert_eq!(parse_release_semver("1.x.2"), None);
+    assert_eq!(parse_release_semver("1.2.x"), None);
+    assert_eq!(parse_release_semver("1.2"), Some((1, 2, 0)));
 }
 
 #[test]

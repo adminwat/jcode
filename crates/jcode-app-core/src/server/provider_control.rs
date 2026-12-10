@@ -49,24 +49,9 @@ fn finish_auth_refresh(session_id: &str, generation: u64) {
     }
 }
 
-fn available_models_snapshot_into_event(snapshot: ModelCatalogSnapshot) -> ServerEvent {
-    ServerEvent::AvailableModelsUpdated {
-        provider_name: snapshot.provider_name,
-        provider_model: snapshot.provider_model,
-        available_models: snapshot.available_models,
-        available_model_routes: snapshot.model_routes,
-    }
-}
-
 async fn available_models_snapshot(agent: &Arc<Mutex<Agent>>) -> ModelCatalogSnapshot {
     let agent_guard = agent.lock().await;
     super::available_models_cache::for_agent(&agent_guard).snapshot()
-}
-
-fn available_models_snapshot_from_provider(provider: &Arc<dyn Provider>) -> ModelCatalogSnapshot {
-    let mut snapshot = ModelCatalogSnapshot::from_provider(provider.as_ref());
-    crate::model_usage::enrich_routes(&mut snapshot.model_routes);
-    snapshot
 }
 
 pub(super) async fn available_models_updated_event(agent: &Arc<Mutex<Agent>>) -> ServerEvent {
@@ -90,7 +75,10 @@ pub(super) async fn try_available_models_catalog_offloaded(
 
 #[path = "provider_control/catalog_activity.rs"]
 mod catalog_activity;
-use catalog_activity::format_auth_catalog_refresh_complete;
+use catalog_activity::{
+    available_models_snapshot_from_provider, available_models_snapshot_into_event,
+    format_auth_catalog_refresh_complete,
+};
 
 #[path = "provider_control/deferred_operations.rs"]
 mod deferred_operations;

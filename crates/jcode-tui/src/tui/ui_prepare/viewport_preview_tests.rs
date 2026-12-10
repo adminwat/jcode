@@ -83,6 +83,9 @@ fn tool_fixture() -> Vec<DisplayMessage> {
 #[test]
 fn viewport_preview_matches_old_algorithm_at_boundaries() {
     use crate::config::DiffDisplayMode::*;
+    let _env_lock = crate::storage::lock_test_env();
+    let _render_lock = crate::tui::ui::render_state_test_lock();
+    crate::config::invalidate_config_cache();
     let fixtures = [
         vec![],
         vec![message("user", "".into())],
