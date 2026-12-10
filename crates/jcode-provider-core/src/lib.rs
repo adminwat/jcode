@@ -3,6 +3,7 @@ pub mod attempt_tracker;
 pub mod auth_mode;
 pub mod catalog_refresh;
 mod catalog_snapshot;
+mod route_capabilities;
 pub use catalog_snapshot::{ModelCatalogSnapshot, ModelPickerPolicy};
 pub mod failover;
 pub mod fallback_pick;

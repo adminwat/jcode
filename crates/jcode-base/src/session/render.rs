@@ -12,6 +12,18 @@ pub use jcode_session_types::{
 };
 use std::collections::HashMap;
 
+pub(super) fn is_visible_conversation_message(message: &super::StoredMessage) -> bool {
+    let reminder = message
+        .content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::Text { text, .. } => Some(text.trim_start()),
+            _ => None,
+        })
+        .is_some_and(|text| text.starts_with("<system-reminder>"));
+    message.display_role.is_none() && !reminder && !super::is_scheduled_task_message(message)
+}
+
 impl Session {
     /// Get the title users should see for this session: custom rename first,
     /// then the generated/imported title, if one exists.
@@ -144,7 +156,7 @@ const COMPACTED_HISTORY_MIN_RENDERABLE_TO_TRUNCATE: usize = 80;
 /// tool messages) is never cut off, and short multi-turn histories stay whole.
 const COMPACTED_HISTORY_MIN_TURNS_TO_TRUNCATE: usize = 5;
 
-fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
+pub(crate) fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
     if !matches!(msg.role, Role::User)
         || msg.display_role.is_some()
         || is_auto_poke_user_message(msg)

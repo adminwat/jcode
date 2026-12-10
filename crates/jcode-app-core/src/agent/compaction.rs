@@ -66,12 +66,20 @@ impl Agent {
             );
         }
 
+        if let Err(error) = self.session.ensure_active_directive() {
+            return (format!("Cannot compact: {error}"), false);
+        }
         let provider = self.provider.fork();
         let messages = self.session.messages_for_provider();
         let compaction = self.registry.compaction();
 
         match compaction.try_write() {
             Ok(mut manager) => {
+                if let Err(error) = manager
+                    .set_active_directive(self.session.active_directive.as_ref(), &self.session.id)
+                {
+                    return (format!("Cannot compact: {error}"), false);
+                }
                 let stats = manager.stats_with(&messages);
                 let status_msg = format!(
                     "**Context Status:**\n\

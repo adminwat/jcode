@@ -112,7 +112,13 @@ impl Policy {
     /// Re-read on each call: the file is small and edits must apply without a restart.
     pub(crate) fn load() -> Option<Self> {
         match std::fs::read_to_string(policy_path()?) {
-            Ok(text) => Self::from_json(&text),
+            Ok(text) => Self::from_json(&text).filter(|policy| {
+                policy
+                    .raw
+                    .pointer("/phases/startup_effort_normalization/require_registry_approved")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            }),
             Err(_) => None, // no policy file: routing stays on the existing defaults
         }
     }
@@ -415,6 +421,13 @@ impl Policy {
         let mut out: Vec<_> = routes
             .iter()
             .filter(|r| r.available && !excluded.contains(&route_id(r)))
+            .filter(|r| {
+                self.raw
+                    .pointer("/phases/startup_effort_normalization/require_registry_approved")
+                    .and_then(Value::as_bool)
+                    != Some(true)
+                    || crate::auth::lifecycle::is_registry_flagship(r, routes)
+            })
             .map(|r| (r, self.classify(r, approved)))
             .filter(|(_, b)| self.allowed(*b) && prefer.iter().any(|p| p == b.as_str()))
             .filter(|(r, _)| !need_tools || self.supports_tools(r))

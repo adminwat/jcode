@@ -27,6 +27,7 @@ mod model;
 mod parallel_messages;
 mod persistence;
 pub mod prewarm;
+pub(crate) use render::stored_message_is_user_turn as is_authoritative_user_message;
 mod render;
 mod storage_paths;
 pub use crash::{
@@ -72,22 +73,7 @@ fn message_has_tool_image(content: &[ContentBlock]) -> bool {
             .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
 }
 
-fn is_internal_system_reminder_message(message: &StoredMessage) -> bool {
-    message
-        .content
-        .iter()
-        .find_map(|block| match block {
-            ContentBlock::Text { text, .. } => Some(text.trim_start()),
-            _ => None,
-        })
-        .is_some_and(|text| text.starts_with("<system-reminder>"))
-}
-
-fn is_visible_conversation_message(message: &StoredMessage) -> bool {
-    message.display_role.is_none()
-        && !is_internal_system_reminder_message(message)
-        && !is_scheduled_task_message(message)
-}
+use render::is_visible_conversation_message;
 
 /// Recognize scheduler prompts persisted before they received an explicit
 /// system display role. This keeps old sessions from treating them as user
@@ -122,6 +108,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
     /// Full startup prerequisite output, independent of compacted messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_directive: Option<crate::active_directive::ActiveDirective>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_context: Option<StoredStartupContext>,
     /// Durable logical input turn identity for per-route usage deduplication.
@@ -239,6 +227,8 @@ struct SessionStartupStub {
     custom_title: Option<String>,
     #[serde(default)]
     system_prompt: Option<String>,
+    #[serde(default)]
+    active_directive: Option<crate::active_directive::ActiveDirective>,
     #[serde(default)]
     startup_context: Option<StoredStartupContext>,
     created_at: DateTime<Utc>,
@@ -368,6 +358,7 @@ impl Session {
         let mut session = Self::create_with_id(stub.id, stub.parent_id, stub.title);
         session.custom_title = stub.custom_title;
         session.system_prompt = stub.system_prompt;
+        session.active_directive = stub.active_directive;
         session.startup_context = stub.startup_context;
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
@@ -409,6 +400,7 @@ impl Session {
         let mut session = Self::create_with_id(snapshot.id, snapshot.parent_id, snapshot.title);
         session.custom_title = snapshot.custom_title;
         session.system_prompt = snapshot.system_prompt;
+        session.active_directive = snapshot.active_directive;
         session.startup_context = snapshot.startup_context;
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
@@ -554,6 +546,7 @@ impl Session {
             title: self.title.clone(),
             custom_title: self.custom_title.clone(),
             system_prompt: self.system_prompt.clone(),
+            active_directive: self.active_directive.clone(),
             startup_context: self.startup_context.clone(),
             updated_at: self.updated_at,
             compaction: self.compaction.clone(),
@@ -761,6 +754,7 @@ impl Session {
         self.title = meta.title;
         self.custom_title = meta.custom_title;
         self.system_prompt = meta.system_prompt;
+        self.active_directive = meta.active_directive;
         self.startup_context = meta.startup_context;
         self.updated_at = meta.updated_at;
         if !meta.compaction_unchanged {
@@ -812,6 +806,7 @@ impl Session {
             updated_at: now,
             messages: Vec::new(),
             system_prompt: None,
+            active_directive: None,
             startup_context: None,
             model_usage_turn_id: None,
             compaction: None,
@@ -873,6 +868,7 @@ impl Session {
             updated_at: now,
             messages: Vec::new(),
             system_prompt: None,
+            active_directive: None,
             startup_context: None,
             model_usage_turn_id: None,
             compaction: None,
@@ -1383,6 +1379,7 @@ request in this new forked session, using the inherited conversation only as con
             .merge_from(&summarize_blocks(&message.content));
         self.adopt_prompt_title(&message);
         let adds_tool_image = message_has_tool_image(&message.content);
+        self.record_active_directive(&message);
         self.messages.push(message);
         self.mark_messages_append_dirty();
         if adds_tool_image {
@@ -1759,6 +1756,8 @@ struct RemoteStartupSessionSnapshot {
     custom_title: Option<String>,
     #[serde(default)]
     system_prompt: Option<String>,
+    #[serde(default)]
+    active_directive: Option<crate::active_directive::ActiveDirective>,
     #[serde(default)]
     startup_context: Option<StoredStartupContext>,
     created_at: DateTime<Utc>,

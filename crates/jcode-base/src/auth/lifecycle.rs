@@ -444,12 +444,12 @@ const ALL_GEMINI_MODELS: &[&str] = &[
 /// `fast` variants never do.
 const ALL_GROK_MODELS: &[&str] = &["grok-4.7", "grok-4.6", "grok-4.5", "grok-code-fast-1"];
 
-/// Flagship-first preference tiers used only to break ties when falling back to
-/// an arbitrary matching route after a login. Each inner slice is one curated
-/// family ordered best-first; earlier families outrank later ones. Returns an
-/// empty slice for providers without a curated order (local OpenAI-compatible,
-/// raw OpenRouter, ...), which preserves live-catalog order.
-///
+#[path = "lifecycle_routing.rs"]
+mod routing;
+pub use routing::is_registry_flagship;
+
+/// Flagship-first preference tiers break ties after login, best-first per family.
+/// Providers without a curated order preserve live-catalog order.
 /// Copilot and Cursor proxy Claude/OpenAI models under their bare canonical ids
 /// (`copilot:claude-opus-4-8`), so they share the same "catalog lists the cheap
 /// model first" hazard as a direct login and get the combined Claude+OpenAI

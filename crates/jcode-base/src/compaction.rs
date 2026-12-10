@@ -187,6 +187,7 @@ pub struct CompactionManager {
     consecutive_zero_progress_compactions: usize,
 
     /// Working state attached verbatim to every summary (set by the agent).
+    active_directive: Option<directive::DirectiveContext>,
     working_state: Option<jcode_compaction_core::WorkingState>,
 
     /// Prefix-relative headroom state (policy `invariants.compaction`).
@@ -259,6 +260,7 @@ impl CompactionManager {
             compaction_provider: None,
             file_mutations_since_last_compaction: 0,
             consecutive_zero_progress_compactions: 0,
+            active_directive: None,
             working_state: None,
             headroom: headroom::HeadroomState::default(),
             observed_input_tokens: None,
@@ -949,6 +951,7 @@ impl CompactionManager {
         prune_for_summary(active, &mut messages_to_summarize);
         let provider = self.summarizer(provider);
         let msg_count = messages_to_summarize.len();
+        let directive = self.active_directive.clone();
         let existing_summary = self.active_summary.clone();
         let mode_label = self.mode_trigger_label().to_string();
         let estimated_tokens = self.effective_token_count_with(all_messages);
@@ -967,9 +970,13 @@ impl CompactionManager {
         // Spawn background task that notifies via Bus when done
         self.pending_task = crate::runtime_activity::spawn(async move {
             let start = std::time::Instant::now();
-            let result =
-                generate_compaction_artifact(provider, messages_to_summarize, existing_summary)
-                    .await;
+            let result = generate_compaction_artifact_directed(
+                provider,
+                messages_to_summarize,
+                existing_summary,
+                directive,
+            )
+            .await;
             let duration_ms = start.elapsed().as_millis() as u64;
             crate::logging::info(&format!(
                 "Compaction ({}) finished in {:.2}s ({} messages summarized)",
@@ -1185,6 +1192,7 @@ impl CompactionManager {
         prune_for_summary(active, &mut messages_to_summarize);
         let provider = self.summarizer(provider);
         let msg_count = messages_to_summarize.len();
+        let directive = self.active_directive.clone();
         let existing_summary = self.active_summary.clone();
 
         self.pending_cutoff = cutoff;
@@ -1192,9 +1200,13 @@ impl CompactionManager {
 
         self.pending_task = crate::runtime_activity::spawn(async move {
             let start = std::time::Instant::now();
-            let result =
-                generate_compaction_artifact(provider, messages_to_summarize, existing_summary)
-                    .await;
+            let result = generate_compaction_artifact_directed(
+                provider,
+                messages_to_summarize,
+                existing_summary,
+                directive,
+            )
+            .await;
             let duration_ms = start.elapsed().as_millis() as u64;
             crate::logging::info(&format!(
                 "Compaction finished in {:.2}s ({} messages summarized)",
@@ -1268,6 +1280,9 @@ impl CompactionManager {
                     .take(self.pending_cutoff)
                     .map(message_char_count)
                     .sum();
+                if !self.accept_directive_summary(&result.summary_text) {
+                    return;
+                }
                 let summary = Summary {
                     text: self.with_working_state(self.cap_summary_text(result.summary_text)),
                     openai_encrypted_content: result.openai_encrypted_content,
@@ -1389,7 +1404,11 @@ impl CompactionManager {
                 // Pin the root prompt byte-identically after the summary block (summary
                 // stays content[0] for harness detection) so it is never paraphrased away.
                 let mut content = vec![summary_block];
-                content.extend(pinned_root_prompt(all_messages, self.compacted_count));
+                if self.active_directive.is_none() {
+                    content.extend(pinned_root_prompt(all_messages, self.compacted_count));
+                } else {
+                    content = self.authoritative_content(content);
+                }
                 result.push(Message {
                     role: Role::User,
                     content,
@@ -1960,30 +1979,9 @@ fn looks_like_refusal(text: &str) -> bool {
     }
 }
 
-/// Text blocks of the first user message, copied verbatim, when that message
-/// has been compacted away. Empty when it is still in the active window.
-fn pinned_root_prompt(all_messages: &[Message], compacted_count: usize) -> Vec<ContentBlock> {
-    // Sessions open with harness `<system-reminder>` messages; the task is the
-    // first user text that is not one.
-    let is_reminder = |b: &ContentBlock| matches!(b, ContentBlock::Text { text, .. } if text.trim_start().starts_with("<system-reminder>"));
-    all_messages
-        .iter()
-        .take(compacted_count)
-        .find(|m| {
-            m.role == Role::User
-                && m.content
-                    .iter()
-                    .any(|b| matches!(b, ContentBlock::Text { .. }) && !is_reminder(b))
-        })
-        .map(|m| {
-            m.content
-                .iter()
-                .filter(|b| matches!(b, ContentBlock::Text { .. }) && !is_reminder(b))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
-}
+#[path = "compaction_directive.rs"]
+mod directive;
+use directive::{generate_compaction_artifact_directed, pinned_root_prompt};
 
 #[path = "compaction_budget.rs"]
 mod budget;

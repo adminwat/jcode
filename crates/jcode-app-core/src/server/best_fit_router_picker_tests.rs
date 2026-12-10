@@ -84,3 +84,13 @@ fn picker_refresh_ttl_comes_from_the_policy_or_is_absent() {
     );
     let _ = bound;
 }
+#[test]
+fn automatic_rank_excludes_legacy_registry_candidates() {
+    let mut raw: serde_json::Value = serde_json::from_str(POLICY).unwrap();
+    raw["phases"]["startup_effort_normalization"] = serde_json::json!({
+        "require_registry_approved": true
+    });
+    let policy = Policy::from_json(&raw.to_string()).unwrap();
+    let legacy = vec![route("retired-catalog-entry", "gemini", "", Some(RouteBillingKind::Subscription), 0)];
+    assert!(policy.rank(PARENT_TIER, &legacy, &approved(), 0, &HashSet::new(), &|_| true).is_empty());
+}
