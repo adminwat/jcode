@@ -289,6 +289,11 @@ impl SelfDevTool {
         let test_mode = SelfDevTool::is_test_session();
         let repo_dir = resolve_selfdev_reload_repo_dir(working_dir)
             .ok_or_else(|| anyhow::anyhow!("Could not find jcode repository directory"))?;
+        let repo_dir = if test_mode {
+            repo_dir
+        } else {
+            Self::merged_source(&repo_dir).await?.repo
+        };
 
         let target_binary = build::find_dev_binary(&repo_dir)
             .unwrap_or_else(|| build::release_binary_path(&repo_dir));

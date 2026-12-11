@@ -22,6 +22,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod build_queue;
 mod launch;
+mod provenance;
 mod reload;
 mod setup;
 mod status;
@@ -601,13 +602,7 @@ impl Tool for SelfDevTool {
             "find-config" => self.do_find_config(&ctx).await,
             "reload" => {
                 if is_selfdev {
-                    self.do_reload(
-                        params.context,
-                        &ctx.session_id,
-                        ctx.execution_mode,
-                        ctx.working_dir.as_deref(),
-                    )
-                    .await
+                    self.do_guarded_reload(params.context, &ctx).await
                 } else {
                     self.do_reload_to_newer_build(&ctx).await
                 }
@@ -616,7 +611,7 @@ impl Tool for SelfDevTool {
             // Self-dev-only actions: building, testing, and low-level socket
             // access only make sense once you are working on jcode itself.
             "build" => {
-                self.do_build(
+                self.do_guarded_build(
                     params.reason,
                     params.target,
                     params.notify,
@@ -723,9 +718,7 @@ impl SelfDevTool {
             .unwrap_or(15)
     }
 
-    /// How long `build-reload` waits inline for the queued build (and any
-    /// builds ahead of it in the queue) to finish before giving up and telling
-    /// the agent to reload manually.
+    /// Wait window for the queued build. Running tasks retain reload ownership.
     fn build_reload_wait_secs() -> u64 {
         std::env::var("JCODE_SELFDEV_BUILD_WAIT_SECS")
             .ok()

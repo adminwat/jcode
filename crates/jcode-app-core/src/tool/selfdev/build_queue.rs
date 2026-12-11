@@ -89,6 +89,7 @@ export -f cargo
         repo_dir: PathBuf,
         command: SelfDevBuildCommand,
         output_path: PathBuf,
+        source: Option<super::provenance::MergedSource>,
     ) -> Result<TaskResult> {
         let mut cmd = tokio::process::Command::new(&command.program);
         cmd.args(&command.args)
@@ -101,6 +102,14 @@ export -f cargo
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        if let Some(source) = source {
+            anyhow::ensure!(
+                source.repo == repo_dir,
+                "compile must use merged build anchor"
+            );
+            cmd.env("JCODE_BUILD_GIT_HASH", source.short_hash)
+                .env("JCODE_BUILD_GIT_DATE", source.git_date);
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("Failed to spawn build command: {}", e))?;
@@ -220,7 +229,7 @@ export -f cargo
             Self::append_output_line(&mut file, "--- Command finished with exit code: 0 ---").await;
             TaskResult::completed(Some(0))
         } else {
-            Self::stream_build_command(repo_dir, command, output_path.clone()).await?
+            Self::stream_build_command(repo_dir, command, output_path.clone(), None).await?
         };
 
         let mut request = BuildRequest::load(&request_id)?
@@ -356,7 +365,14 @@ export -f cargo
             .requested_source
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Missing requested source state for {}", request_id))?;
-        let actual_source = if Self::is_test_session() {
+        let merged_source = if Self::is_test_session() {
+            None
+        } else {
+            let source = Self::merged_source(&repo_dir).await?;
+            anyhow::ensure!(source.repo == repo_dir, "build anchor changed while queued");
+            Some(source)
+        };
+        let actual_source = if merged_source.is_none() {
             expected_source.clone()
         } else {
             build::ensure_source_state_matches(&repo_dir, &expected_source)?
@@ -373,9 +389,13 @@ export -f cargo
         let result = if Self::is_test_session() {
             Self::run_test_build(output_path.clone(), &reason).await?
         } else {
-            let result =
-                Self::stream_build_command(repo_dir.clone(), command.clone(), output_path.clone())
-                    .await?;
+            let result = Self::stream_build_command(
+                repo_dir.clone(),
+                command.clone(),
+                output_path.clone(),
+                merged_source,
+            )
+            .await?;
             if result.error.is_none() {
                 match build::ensure_source_state_matches(&repo_dir, &expected_source) {
                     Ok(source_after_build) => {
@@ -468,6 +488,11 @@ export -f cargo
                 anyhow::anyhow!("Could not find the jcode repository directory for selfdev build")
             })?;
 
+        let repo_dir = if Self::is_test_session() {
+            repo_dir
+        } else {
+            Self::merged_source(&repo_dir).await?.repo
+        };
         let requested_source = SelfDevTool::requested_source_state(&repo_dir)?;
         let target = build::SelfDevBuildTarget::parse(target.as_deref())?;
         let command = SelfDevTool::build_command(&repo_dir, target);
@@ -706,6 +731,11 @@ export -f cargo
         context: Option<String>,
         ctx: &ToolContext,
     ) -> Result<ToolOutput> {
+        if !Self::is_test_session() {
+            let repo = Self::resolve_repo_dir(ctx.working_dir.as_deref())
+                .ok_or_else(|| anyhow::anyhow!("missing selfdev repository"))?;
+            Self::reserve_recovery(&Self::merged_source(&repo).await?)?;
+        }
         // Queue the build. Disable per-task notify/wake delivery: this action
         // waits inline for completion, so a separate completion notification
         // would be redundant noise.
@@ -723,41 +753,19 @@ export -f cargo
             .and_then(|value| value.as_str())
             .map(|value| value.to_string());
 
-        let Some(task_id) = task_id else {
-            // Should not happen for a freshly queued build, but degrade
-            // gracefully: surface the build output and let the agent reload.
-            return Ok(ToolOutput::new(format!(
-                "{}\n\nCould not determine the build task id, so the automatic reload was skipped. Reload manually with `selfdev reload` once the build finishes.",
-                build_output.output
-            )));
-        };
+        let task_id = task_id.ok_or_else(|| anyhow::anyhow!("queued build has no task id"))?;
 
-        // Wait inline for the build (and anything queued ahead of it) to finish.
+        // Keep ownership of the reload across wait windows, without queuing another build.
         let wait = std::time::Duration::from_secs(SelfDevTool::build_reload_wait_secs());
-        let wait_result = background::global().wait(&task_id, wait, false).await;
-
-        let finished = matches!(
-            wait_result
-                .as_ref()
-                .map(|result| result.task.status.clone()),
-            Some(BackgroundTaskStatus::Completed)
-                | Some(BackgroundTaskStatus::Superseded)
-                | Some(BackgroundTaskStatus::Failed)
-        );
-
-        if !finished {
-            return Ok(ToolOutput::new(format!(
-                "{}\n\nThe build is still running after waiting {}s, so the automatic reload was not started yet. After it finishes, use `selfdev reload`.",
-                build_output.output,
-                wait.as_secs()
-            ))
-            .with_metadata(json!({
-                "phase": "build",
-                "build_finished": false,
-                "request_id": request_id,
-                "task_id": task_id,
-            })));
-        }
+        let wait_result = loop {
+            let result = background::global()
+                .wait(&task_id, wait, false)
+                .await
+                .ok_or_else(|| anyhow::anyhow!("queued build task disappeared"))?;
+            if !matches!(result.task.status, BackgroundTaskStatus::Running) {
+                break Some(result);
+            }
+        };
 
         // Resolve the final build outcome from the persisted request when
         // available (it carries published version / validation), falling back

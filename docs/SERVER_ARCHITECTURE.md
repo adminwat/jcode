@@ -234,6 +234,8 @@ When running `jcode` inside the jcode repository:
 4. Enables selfdev prompt/tooling only for that session
 5. `/reload` still hot-reloads the shared server and clients reconnect
 
+Native selfdev builds and reloads invoke the canonical `control-plane.py selfdev-prebuild` entrypoint through the resolved routing policy. Preflight fetches the anchor's tracking remote, fast-forwards clean default-branch source and asserts merged HEAD equality before compilation, including after acquiring the queued build lock. Build metadata uses that asserted source. Stale embedded commits trigger automatic rebuild and reload within `invariants.selfdev.max_recovery_rebuilds`, without interactive permission. A running build retains reload ownership across wait windows instead of queuing a duplicate. Synthetic Git fixtures and mutation tests in the control plane verify synchronization and recovery, while native selfdev tests verify recovery accounting and build/reload integration.
+
 ## Key Behaviors
 
 | Scenario | Behavior |
