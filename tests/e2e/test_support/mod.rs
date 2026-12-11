@@ -57,6 +57,7 @@ fn lock_jcode_home() -> std::sync::MutexGuard<'static, ()> {
 pub(crate) struct TestEnvGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
     prev_home: Option<OsString>,
+    prev_policy: Option<OsString>,
     prev_runtime_dir: Option<OsString>,
     prev_test_session: Option<OsString>,
     prev_debug_control: Option<OsString>,
@@ -80,6 +81,7 @@ impl TestEnvGuard {
             include_str!("../../fixtures/directive-policy.json"),
         )?;
         let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_policy = std::env::var_os("JCODE_ROUTING_POLICY");
         let prev_runtime_dir = std::env::var_os("JCODE_RUNTIME_DIR");
         let prev_test_session = std::env::var_os("JCODE_TEST_SESSION");
         let prev_debug_control = std::env::var_os("JCODE_DEBUG_CONTROL");
@@ -90,6 +92,10 @@ impl TestEnvGuard {
         std::fs::create_dir_all(&runtime_dir)?;
 
         jcode::env::set_var("JCODE_HOME", temp_home.path());
+        jcode::env::set_var(
+            "JCODE_ROUTING_POLICY",
+            temp_home.path().join("routing-policy.json"),
+        );
         jcode::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
         jcode::env::set_var("JCODE_TEST_SESSION", "1");
         jcode::env::set_var("JCODE_DEBUG_CONTROL", "1");
@@ -108,6 +114,7 @@ impl TestEnvGuard {
         Ok(Self {
             _lock: lock,
             prev_home,
+            prev_policy,
             prev_runtime_dir,
             prev_test_session,
             prev_debug_control,
@@ -121,6 +128,11 @@ impl TestEnvGuard {
 
 impl Drop for TestEnvGuard {
     fn drop(&mut self) {
+        if let Some(policy) = &self.prev_policy {
+            jcode::env::set_var("JCODE_ROUTING_POLICY", policy);
+        } else {
+            jcode::env::remove_var("JCODE_ROUTING_POLICY");
+        }
         if let Some(prev_home) = &self.prev_home {
             jcode::env::set_var("JCODE_HOME", prev_home);
         } else {
