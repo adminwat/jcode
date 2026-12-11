@@ -712,6 +712,9 @@ fn working_state_attach_replaces_previous_block() {
     let s = WorkingState {
         active_worktree_path: "/wt".into(),
         active_branch: "b".into(),
+        files_modified: vec!["M foo.rs".into()],
+        tests_passed: vec!["test_bar".into()],
+        exact_next_action: Some("run tests".into()),
         ..Default::default()
     };
     let once = s.attach("summary body");
@@ -719,4 +722,7 @@ fn working_state_attach_replaces_previous_block() {
     assert_eq!(once, twice);
     assert!(twice.starts_with("summary body"));
     assert_eq!(twice.matches(WORKING_STATE_HEADER).count(), 1);
+    assert!(twice.contains("- files_modified: M foo.rs"));
+    assert!(twice.contains("- tests_passed: test_bar"));
+    assert!(twice.contains("- exact_next_action: run tests"));
 }

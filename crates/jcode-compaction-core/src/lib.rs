@@ -1117,6 +1117,12 @@ pub struct WorkingState {
     pub next_exact_edit_target: Option<String>,
     /// First unfinished plan step: the resumed turn executes it instead of re-verifying.
     pub next_pending_step: Option<String>,
+    /// Exact modified files delta tracked before compaction.
+    pub files_modified: Vec<String>,
+    /// Tests verified passed in the active pre-compaction window.
+    pub tests_passed: Vec<String>,
+    /// Immediate unambiguous action for the resumed turn to execute without recovery probes.
+    pub exact_next_action: Option<String>,
 }
 
 pub const WORKING_STATE_HEADER: &str = "## WorkingState (machine-verified at compaction)";
@@ -1133,6 +1139,15 @@ impl WorkingState {
                 self.modified_files_stat.clone()
             },
         );
+        for file in &self.files_modified {
+            out.push_str(&format!("- files_modified: {file}\n"));
+        }
+        for test in &self.tests_passed {
+            out.push_str(&format!("- tests_passed: {test}\n"));
+        }
+        if let Some(action) = &self.exact_next_action {
+            out.push_str(&format!("- exact_next_action: {action}\n"));
+        }
         for fact in &self.verified_facts {
             out.push_str(&format!("- verified_fact: {fact}\n"));
         }

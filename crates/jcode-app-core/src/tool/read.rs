@@ -6,10 +6,47 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 const DEFAULT_LIMIT: usize = 5000;
 const MAX_LINE_LEN: usize = 2000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReadCacheKey {
+    session_id: String,
+    resolved_path: PathBuf,
+    offset: usize,
+    limit: usize,
+}
+
+#[derive(Debug, Clone)]
+struct ReadCacheEntry {
+    content_sha256: String,
+    total_lines: usize,
+}
+
+static READ_CACHE: OnceLock<Mutex<HashMap<ReadCacheKey, ReadCacheEntry>>> = OnceLock::new();
+
+fn read_cache() -> &'static Mutex<HashMap<ReadCacheKey, ReadCacheEntry>> {
+    READ_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Reset duplicate read cache for a session (e.g. at compaction boundary).
+pub fn clear_duplicate_read_cache_for_session(session_id: &str) {
+    if let Ok(mut cache) = read_cache().lock() {
+        cache.retain(|k, _| k.session_id != session_id);
+    }
+}
+
+/// Invalidate duplicate read cache for a modified file across sessions.
+pub fn invalidate_duplicate_read_cache_for_path(path: &Path) {
+    if let Ok(mut cache) = read_cache().lock() {
+        cache.retain(|k, _| k.resolved_path != path);
+    }
+}
 
 pub struct ReadTool;
 
@@ -189,6 +226,32 @@ impl Tool for ReadTool {
         // Read file
         let content = tokio::fs::read_to_string(&path).await?;
 
+        // Content-hash duplicate read elision: if unchanged within active session window, return compact stub
+        let mut hasher = Sha256::new();
+        hasher.update(content.as_bytes());
+        let content_sha256 = format!("{:x}", hasher.finalize());
+
+        let cache_key = ReadCacheKey {
+            session_id: ctx.session_id.clone(),
+            resolved_path: path.clone(),
+            offset: range.offset,
+            limit: range.limit,
+        };
+
+        if let Ok(cache) = read_cache().lock() {
+            if let Some(entry) = cache.get(&cache_key) {
+                if entry.content_sha256 == content_sha256 {
+                    return Ok(ToolOutput::new(format!(
+                        "[unchanged duplicate read elided: {} lines {}-{} (sha256: {})]",
+                        params.file_path,
+                        range.offset + 1,
+                        (range.offset + range.limit).min(entry.total_lines),
+                        &content_sha256[..12]
+                    )));
+                }
+            }
+        }
+
         // Single-pass: count lines while building output
         let mut output = String::with_capacity(range.limit.min(2000) * 80);
         let mut total_lines = 0usize;
@@ -221,6 +284,17 @@ impl Tool for ReadTool {
         }
 
         let end = end_exclusive.min(total_lines);
+
+        // Store in cache for duplicate read elision within active session window
+        if let Ok(mut cache) = read_cache().lock() {
+            cache.insert(
+                cache_key,
+                ReadCacheEntry {
+                    content_sha256,
+                    total_lines,
+                },
+            );
+        }
 
         // Publish file touch event for swarm coordination
         Bus::global().publish(BusEvent::FileTouch(FileTouch {

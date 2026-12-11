@@ -83,6 +83,15 @@ impl Agent {
             field(&["rev-parse", "HEAD"])
         )];
         verified_facts.extend(completed);
+        let files_modified: Vec<String> = git_out(cwd, &["status", "--porcelain"])
+            .map(|s| {
+                s.lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let exact_next_action = next_pending_step.clone();
         Some(crate::compaction::WorkingState {
             active_branch: field(&["branch", "--show-current"]),
             modified_files_stat: field(&["diff", "--stat", "HEAD"]),
@@ -90,6 +99,9 @@ impl Agent {
             next_exact_edit_target: last_edit_target(all_messages),
             next_pending_step,
             active_worktree_path: root,
+            files_modified,
+            tests_passed: Vec::new(),
+            exact_next_action,
         })
     }
 }

@@ -418,3 +418,62 @@ async fn read_tool_refuses_undecodable_image_without_image_block() {
         output.output
     );
 }
+
+#[tokio::test]
+async fn read_tool_elides_unchanged_duplicate_reads_and_invalidates_on_edit_or_session() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file = temp.path().join("code.txt");
+    std::fs::write(&file, "line1\nline2\nline3\n").expect("write");
+
+    let session_id = "test-dup-session";
+    let ctx = ToolContext {
+        session_id: session_id.to_string(),
+        message_id: "msg-1".to_string(),
+        tool_call_id: "call-1".to_string(),
+        working_dir: Some(temp.path().to_path_buf()),
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: ToolExecutionMode::Direct,
+    };
+
+    // First read: full content returned
+    let out1 = ReadTool::new()
+        .execute(json!({"file_path": "code.txt"}), ctx.clone())
+        .await
+        .expect("read 1");
+    assert!(out1.output.contains("line1"));
+    assert!(!out1.output.contains("unchanged duplicate read elided"));
+
+    // Second read: identical content & range -> elided stub
+    let out2 = ReadTool::new()
+        .execute(json!({"file_path": "code.txt"}), ctx.clone())
+        .await
+        .expect("read 2");
+    assert!(out2.output.contains("unchanged duplicate read elided"));
+    assert!(out2.output.contains("code.txt lines 1-3"));
+
+    // Invalidation on edit/touch
+    super::invalidate_duplicate_read_cache_for_path(&file);
+    let out3 = ReadTool::new()
+        .execute(json!({"file_path": "code.txt"}), ctx.clone())
+        .await
+        .expect("read 3");
+    assert!(out3.output.contains("line1"));
+    assert!(!out3.output.contains("unchanged duplicate read elided"));
+
+    // Re-cached after read 3
+    let out4 = ReadTool::new()
+        .execute(json!({"file_path": "code.txt"}), ctx.clone())
+        .await
+        .expect("read 4");
+    assert!(out4.output.contains("unchanged duplicate read elided"));
+
+    // Invalidation on session clear (compaction boundary)
+    super::clear_duplicate_read_cache_for_session(session_id);
+    let out5 = ReadTool::new()
+        .execute(json!({"file_path": "code.txt"}), ctx)
+        .await
+        .expect("read 5");
+    assert!(out5.output.contains("line1"));
+    assert!(!out5.output.contains("unchanged duplicate read elided"));
+}

@@ -82,6 +82,9 @@ fn working_state_survives_compaction_intact() {
         ],
         next_exact_edit_target: Some("a.rs".into()),
         next_pending_step: Some("ship jcode PR".into()),
+        files_modified: vec!["M a.rs".into()],
+        tests_passed: vec!["test_working_state".into()],
+        exact_next_action: Some("ship jcode PR".into()),
     };
     manager.set_working_state(state.clone());
     manager.hard_compact_with(&messages).unwrap();
