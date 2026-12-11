@@ -35,6 +35,7 @@ fn read_cache() -> &'static Mutex<HashMap<ReadCacheKey, ReadCacheEntry>> {
 }
 
 /// Reset duplicate read cache for a session (e.g. at compaction boundary).
+#[allow(dead_code)]
 pub fn clear_duplicate_read_cache_for_session(session_id: &str) {
     if let Ok(mut cache) = read_cache().lock() {
         cache.retain(|k, _| k.session_id != session_id);
@@ -42,6 +43,7 @@ pub fn clear_duplicate_read_cache_for_session(session_id: &str) {
 }
 
 /// Invalidate duplicate read cache for a modified file across sessions.
+#[allow(dead_code)]
 pub fn invalidate_duplicate_read_cache_for_path(path: &Path) {
     if let Ok(mut cache) = read_cache().lock() {
         cache.retain(|k, _| k.resolved_path != path);
@@ -239,16 +241,17 @@ impl Tool for ReadTool {
         };
 
         if let Ok(cache) = read_cache().lock() {
-            if let Some(entry) = cache.get(&cache_key) {
-                if entry.content_sha256 == content_sha256 {
-                    return Ok(ToolOutput::new(format!(
-                        "[unchanged duplicate read elided: {} lines {}-{} (sha256: {})]",
-                        params.file_path,
-                        range.offset + 1,
-                        (range.offset + range.limit).min(entry.total_lines),
-                        &content_sha256[..12]
-                    )));
-                }
+            if let Some(entry) = cache
+                .get(&cache_key)
+                .filter(|e| e.content_sha256 == content_sha256)
+            {
+                return Ok(ToolOutput::new(format!(
+                    "[unchanged duplicate read elided: {} lines {}-{} (sha256: {})]",
+                    params.file_path,
+                    range.offset + 1,
+                    (range.offset + range.limit).min(entry.total_lines),
+                    &content_sha256[..12]
+                )));
             }
         }
 
