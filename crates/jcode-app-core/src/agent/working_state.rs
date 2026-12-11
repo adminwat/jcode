@@ -83,14 +83,14 @@ impl Agent {
             field(&["rev-parse", "HEAD"])
         )];
         verified_facts.extend(completed);
-        let files_modified: Vec<String> = git_out(cwd, &["status", "--porcelain"])
-            .map(|s| {
-                s.lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(|l| l.trim().to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let files_modified: Vec<String> = match git_out(cwd, &["status", "--porcelain"]) {
+            Some(s) => s
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| l.trim().to_string())
+                .collect(),
+            None => Vec::new(),
+        };
         let exact_next_action = next_pending_step.clone();
         Some(crate::compaction::WorkingState {
             active_branch: field(&["branch", "--show-current"]),
