@@ -28,7 +28,10 @@ pub fn fold_noisy_build_log(input: &str) -> (String, usize) {
             if *count == 1 {
                 out.push_str("test ... ok [1 test]\n");
             } else {
-                out.push_str(&format!("test ... ok [{} passed tests collapsed]\n", *count));
+                out.push_str(&format!(
+                    "test ... ok [{} passed tests collapsed]\n",
+                    *count
+                ));
             }
             *count = 0;
         }
@@ -36,7 +39,10 @@ pub fn fold_noisy_build_log(input: &str) -> (String, usize) {
 
     for line in input.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("Compiling ") && !trimmed.contains("error") && !trimmed.contains("warning") {
+        if trimmed.starts_with("Compiling ")
+            && !trimmed.contains("error")
+            && !trimmed.contains("warning")
+        {
             flush_test_ok(&mut out, &mut test_ok_count);
             compiling_count += 1;
             continue;
@@ -282,6 +288,7 @@ mod tests {
         assert!(folded.contains("warning: something"));
         assert!(folded.contains("3 passed tests collapsed"));
         assert!(folded.contains("error: something broke"));
+        assert!(!folded.contains("test t1 ... ok"));
     }
 }
 
