@@ -37,6 +37,26 @@ impl SpawnedWindowsServer {
         std::fs::create_dir_all(&runtime_dir)?;
         std::fs::create_dir_all(&install_dir)?;
 
+        let mut policy: serde_json::Value = serde_json::from_str(include_str!(
+            "../../crates/jcode-app-core/src/server/best_fit_router_fixture.json"
+        ))?;
+        let directive: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/directive-policy.json"))?;
+        policy["invariants"]["directive"] = directive["invariants"]["directive"].clone();
+        let mut model = policy["models"][0].clone();
+        model["provider"] = serde_json::json!("OpenAI-compatible");
+        model["model"] = serde_json::json!("windows-e2e-model");
+        policy["models"] = serde_json::json!([model]);
+        policy["phases"]["startup_phase"] = serde_json::json!("planning");
+        policy["phases"]["startup_effort_normalization"] =
+            serde_json::json!({"require_registry_approved": true});
+        policy["phases"]["local_preferences"] = serde_json::json!({
+            "unapproved_primary": "registry_primary",
+            "unapproved_background": "clear",
+            "telemetry_event": "model_preferences_reconciled"
+        });
+        std::fs::write(home_dir.join("routing-policy.json"), policy.to_string())?;
+
         let socket_path = runtime_dir.join("jcode-windows-lifecycle.sock");
         let debug_socket_path = runtime_dir.join("jcode-windows-lifecycle-debug.sock");
 
@@ -54,6 +74,7 @@ impl SpawnedWindowsServer {
             .arg("serve")
             .env_remove("JCODE_TEST_SESSION")
             .env("JCODE_HOME", &home_dir)
+            .env("JCODE_ROUTING_POLICY", home_dir.join("routing-policy.json"))
             .env("JCODE_RUNTIME_DIR", &runtime_dir)
             .env("JCODE_INSTALL_DIR", &install_dir)
             .env("JCODE_NO_TELEMETRY", "1")
@@ -90,6 +111,10 @@ impl SpawnedWindowsServer {
         command
             .env_remove("JCODE_TEST_SESSION")
             .env("JCODE_HOME", &self.home_dir)
+            .env(
+                "JCODE_ROUTING_POLICY",
+                self.home_dir.join("routing-policy.json"),
+            )
             .env("JCODE_RUNTIME_DIR", &self.runtime_dir)
             .env("JCODE_INSTALL_DIR", &self.install_dir)
             .env("JCODE_NO_TELEMETRY", "1")

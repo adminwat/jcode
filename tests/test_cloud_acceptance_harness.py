@@ -22,6 +22,13 @@ import fake_openai_server as provider
 
 
 class Reports(unittest.TestCase):
+    def test_windows_lifecycle_anchors_initial_and_restarted_children(self):
+        source = (SCRIPTS.parent / "tests/e2e/windows_lifecycle.rs").read_text()
+        self.assertIn('std::fs::write(home_dir.join("routing-policy.json"), policy.to_string())?', source)
+        self.assertIn('.env("JCODE_ROUTING_POLICY", home_dir.join("routing-policy.json"))', source)
+        self.assertRegex(source, r'\.env\(\s*"JCODE_ROUTING_POLICY",\s*self\.home_dir\.join\("routing-policy.json"\),?\s*\)')
+        self.assertIn('policy["models"] = serde_json::json!([model])', source)
+
     def test_agent_handoff_anchors_both_policy_namespaces(self):
         script = (SCRIPTS / "test_cloud_move_agent_e2e.sh").read_text()
         self.assertIn('export JCODE_ROUTING_POLICY="$JCODE_HOME/routing-policy.json"', script)
