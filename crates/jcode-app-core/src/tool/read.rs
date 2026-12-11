@@ -240,13 +240,15 @@ impl Tool for ReadTool {
             limit: range.limit,
         };
 
-        if let Some(entry) = read_cache()
-            .lock()
-            .ok()
-            .as_ref()
-            .and_then(|c| c.get(&cache_key).cloned())
-            .filter(|e| e.content_sha256 == content_sha256)
-        {
+        let cached_entry = match read_cache().lock() {
+            Ok(cache) => match cache.get(&cache_key) {
+                Some(entry) if entry.content_sha256 == content_sha256 => Some(entry.clone()),
+                _ => None,
+            },
+            Err(_) => None,
+        };
+
+        if let Some(entry) = cached_entry {
             return Ok(ToolOutput::new(format!(
                 "[unchanged duplicate read elided: {} lines {}-{} (sha256: {})]",
                 params.file_path,
