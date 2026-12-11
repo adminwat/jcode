@@ -588,8 +588,46 @@ fn smoke_test_server_protocol(path: &Path, working_dir: &str) -> Result<()> {
 }
 
 #[cfg(unix)]
+struct ProcessGroupGuard {
+    pgid: Option<i32>,
+}
+
+#[cfg(unix)]
+impl ProcessGroupGuard {
+    fn new(pgid: i32) -> Self {
+        Self { pgid: Some(pgid) }
+    }
+
+    #[allow(dead_code)]
+    fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.pgid {
+            unsafe {
+                // Send SIGKILL to the entire process group
+                libc_killpg(pgid, 9);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+unsafe fn libc_killpg(pgrp: i32, sig: i32) -> i32 {
+    unsafe extern "C" {
+        fn killpg(pgrp: i32, sig: i32) -> i32;
+    }
+    unsafe { killpg(pgrp, sig) }
+}
+
+#[cfg(unix)]
 pub fn smoke_test_server_binary(binary: &Path) -> Result<()> {
     use std::fs::File;
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     use std::thread;
 
@@ -602,11 +640,16 @@ pub fn smoke_test_server_binary(binary: &Path) -> Result<()> {
     let stderr_path = temp.path().join("jcode-smoke.stderr.log");
     let stderr = File::create(&stderr_path)?;
 
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("serve")
         .arg("--socket")
         .arg(&socket_path)
         .env("JCODE_NON_INTERACTIVE", "1")
+        .env("JCODE_HEADLESS", "1")
+        .env("CI", "1")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .env("JCODE_RUNTIME_DIR", &runtime_dir)
         .env("JCODE_GATEWAY_ENABLED", "0")
         .env("JCODE_TEMP_SERVER", "1")
@@ -614,8 +657,14 @@ pub fn smoke_test_server_binary(binary: &Path) -> Result<()> {
         .env("JCODE_TEMP_SERVER_IDLE_SECS", "300")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr))
-        .spawn()?;
+        .stderr(Stdio::from(stderr));
+
+    // Spawn inside a dedicated OS process group (setpgid)
+    command.process_group(0);
+
+    let mut child = command.spawn()?;
+    let child_pid = child.id() as i32;
+    let _pg_guard = ProcessGroupGuard::new(child_pid);
 
     let result = (|| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -670,6 +719,8 @@ pub fn smoke_test_server_binary(binary: &Path) -> Result<()> {
         }
         thread::sleep(Duration::from_millis(25));
     }
+
+    // Smoke test succeeded normally
 
     result?;
     smoke_test_startup_output(&std::fs::read_to_string(&stderr_path)?)

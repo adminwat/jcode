@@ -4,7 +4,78 @@ use crate::tool::ToolOutput;
 
 pub(super) const MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY: usize = 512 * 1024;
 
+/// Collapse repetitive `Compiling` or `test ... ok` lines in tool output while
+/// preserving 100% of errors, warnings, diffs, and failures. Returns the folded
+/// output and the number of characters saved.
+pub fn fold_noisy_build_log(input: &str) -> (String, usize) {
+    let mut out = String::with_capacity(input.len());
+    let mut compiling_count = 0usize;
+    let mut test_ok_count = 0usize;
+
+    let flush_compiling = |out: &mut String, count: &mut usize| {
+        if *count > 0 {
+            if *count == 1 {
+                out.push_str("   Compiling ... [1 crate]\n");
+            } else {
+                out.push_str(&format!("   Compiling ... [{} crates collapsed]\n", *count));
+            }
+            *count = 0;
+        }
+    };
+
+    let flush_test_ok = |out: &mut String, count: &mut usize| {
+        if *count > 0 {
+            if *count == 1 {
+                out.push_str("test ... ok [1 test]\n");
+            } else {
+                out.push_str(&format!(
+                    "test ... ok [{} passed tests collapsed]\n",
+                    *count
+                ));
+            }
+            *count = 0;
+        }
+    };
+
+    for line in input.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("Compiling ")
+            && !trimmed.contains("error")
+            && !trimmed.contains("warning")
+        {
+            flush_test_ok(&mut out, &mut test_ok_count);
+            compiling_count += 1;
+            continue;
+        }
+        if trimmed.starts_with("test ") && trimmed.ends_with(" ... ok") {
+            flush_compiling(&mut out, &mut compiling_count);
+            test_ok_count += 1;
+            continue;
+        }
+
+        flush_compiling(&mut out, &mut compiling_count);
+        flush_test_ok(&mut out, &mut test_ok_count);
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    flush_compiling(&mut out, &mut compiling_count);
+    flush_test_ok(&mut out, &mut test_ok_count);
+
+    if !input.ends_with('\n') && out.ends_with('\n') {
+        out.pop();
+    }
+
+    let chars_saved = input.chars().count().saturating_sub(out.chars().count());
+    (out, chars_saved)
+}
+
 pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutput) -> ToolOutput {
+    if tool_name == "bash" || tool_name == "shell" {
+        let (folded, _saved) = fold_noisy_build_log(&output.output);
+        output.output = folded;
+    }
+
     if output.output.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
         return output;
     }
@@ -206,6 +277,18 @@ mod tests {
         );
         assert!(capped.contains("Tool output truncated by jcode"));
         assert!(capped.contains("tool `custom` produced"));
+    }
+
+    #[test]
+    fn fold_noisy_build_log_collapses_compiling_and_test_ok_lines() {
+        let input = "   Compiling crate-a v0.1.0\n   Compiling crate-b v0.1.0\n   Compiling crate-c v0.1.0\nwarning: something\ntest t1 ... ok\ntest t2 ... ok\ntest t3 ... ok\nerror: something broke\n";
+        let (folded, saved) = fold_noisy_build_log(input);
+        assert!(saved > 0, "must save characters");
+        assert!(folded.contains("3 crates collapsed"));
+        assert!(folded.contains("warning: something"));
+        assert!(folded.contains("3 passed tests collapsed"));
+        assert!(folded.contains("error: something broke"));
+        assert!(!folded.contains("test t1 ... ok"));
     }
 }
 
