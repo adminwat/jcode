@@ -240,19 +240,20 @@ impl Tool for ReadTool {
             limit: range.limit,
         };
 
-        if let Ok(cache) = read_cache().lock() {
-            if let Some(entry) = cache
-                .get(&cache_key)
-                .filter(|e| e.content_sha256 == content_sha256)
-            {
-                return Ok(ToolOutput::new(format!(
-                    "[unchanged duplicate read elided: {} lines {}-{} (sha256: {})]",
-                    params.file_path,
-                    range.offset + 1,
-                    (range.offset + range.limit).min(entry.total_lines),
-                    &content_sha256[..12]
-                )));
-            }
+        if let Some(entry) = read_cache()
+            .lock()
+            .ok()
+            .as_ref()
+            .and_then(|c| c.get(&cache_key).cloned())
+            .filter(|e| e.content_sha256 == content_sha256)
+        {
+            return Ok(ToolOutput::new(format!(
+                "[unchanged duplicate read elided: {} lines {}-{} (sha256: {})]",
+                params.file_path,
+                range.offset + 1,
+                (range.offset + range.limit).min(entry.total_lines),
+                &content_sha256[..12]
+            )));
         }
 
         // Single-pass: count lines while building output

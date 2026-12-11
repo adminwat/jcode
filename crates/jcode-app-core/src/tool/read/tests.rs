@@ -469,6 +469,7 @@ async fn read_tool_elides_unchanged_duplicate_reads_and_invalidates_on_edit_or_s
     assert!(out4.output.contains("unchanged duplicate read elided"));
     assert!(!out4.output.contains("line1"));
     assert!(out4.output.contains("code.txt lines 1-3"));
+    assert_eq!(out4.images.len(), 0);
 
     // Invalidation on session clear (compaction boundary)
     super::clear_duplicate_read_cache_for_session(session_id);
