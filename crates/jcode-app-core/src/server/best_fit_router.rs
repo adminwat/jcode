@@ -6,6 +6,20 @@ use jcode_provider_core::{ModelRoute, RouteBillingKind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::net::ToSocketAddrs;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct ModelCapabilityPolicy {
+    approved: bool,
+    deprecated: bool,
+    provider: String,
+    model: String,
+    purpose: String,
+    capabilities: Vec<String>,
+    task_profiles: Vec<String>,
+    supported_effort_levels: Vec<String>,
+    context_window: u64,
+}
+
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -82,6 +96,7 @@ pub(crate) struct SpawnClass {
 
 pub(crate) struct Policy {
     raw: Value,
+    models: HashMap<(String, String), ModelCapabilityPolicy>,
 }
 
 fn strs(v: &Value, ptr: &str) -> Vec<String> {
@@ -108,7 +123,29 @@ impl Policy {
             }
         };
         raw.get("tiers")?.as_object()?;
-        Some(Self { raw })
+        let mut models = HashMap::new();
+        for value in raw.get("models")?.as_array()? {
+            let policy: ModelCapabilityPolicy = serde_json::from_value(value.clone()).ok()?;
+            if [&policy.provider, &policy.model, &policy.purpose]
+                .iter()
+                .any(|s| s.trim().is_empty())
+                || policy.context_window == 0
+                || policy
+                    .supported_effort_levels
+                    .iter()
+                    .any(|effort| effort.trim().is_empty())
+                || [&policy.capabilities, &policy.task_profiles]
+                    .iter()
+                    .any(|items| items.is_empty() || items.iter().any(|s| s.trim().is_empty()))
+            {
+                return None;
+            }
+            let key = (policy.provider.clone(), policy.model.clone());
+            if models.insert(key, policy).is_some() {
+                return None;
+            }
+        }
+        Some(Self { raw, models })
     }
 
     /// Re-read on each call: the file is small and edits must apply without a restart.
@@ -117,13 +154,18 @@ impl Policy {
             Ok(text) => Self::from_json(&text).filter(|policy| {
                 policy
                     .raw
-                    .pointer("/phases/startup_effort_normalization/require_registry_approved")
+                    .pointer("/invariants/dynamic_model_registry/require_registry_approved")
                     .and_then(Value::as_bool)
                     == Some(true)
+                    && policy
+                        .raw
+                        .pointer("/phases/startup_effort_normalization/require_registry_approved")
+                        .and_then(Value::as_bool)
+                        == Some(true)
                     && policy.picker_startup_contract().is_ok()
                     && policy.reconciliation_event().is_ok()
             }),
-            Err(_) => None, // no policy file: routing stays on the existing defaults
+            Err(_) => None,
         }
     }
 
@@ -369,30 +411,32 @@ impl Policy {
     }
 
     pub(crate) fn context_window(&self, route: &ModelRoute) -> Option<u64> {
-        let pat = self
-            .raw
-            .pointer("/capability_parse/context_window_regex")?
-            .as_str()?;
-        let re = match regex::Regex::new(pat) {
-            Ok(re) => re,
-            Err(_) => return None,
-        };
-        let digits = re.captures(&route.detail)?.get(1)?.as_str();
-        // Regex group is all digits, so only overflow can fail; treat it as unknown.
-        match digits.parse::<u64>() {
-            Ok(n) => Some(n),
-            Err(e) => {
-                crate::logging::warn(&format!("route context window unparsable: {e}"));
-                None
-            }
+        if let Some(policy) = self
+            .models
+            .get(&(route.provider.clone(), route.model.clone()))
+        {
+            return Some(policy.context_window);
         }
+        None
+    }
+
+    pub(crate) fn registry_approved(&self, route: &ModelRoute) -> bool {
+        route.available
+            && self
+                .models
+                .get(&(route.provider.clone(), route.model.clone()))
+                .is_some_and(|metadata| metadata.approved && !metadata.deprecated)
     }
 
     fn supports_tools(&self, route: &ModelRoute) -> bool {
-        let d = route.detail.to_lowercase();
-        !strs(&self.raw, "/capability_parse/no_tools_contains")
-            .iter()
-            .any(|n| d.contains(n.as_str()))
+        self.models
+            .get(&(route.provider.clone(), route.model.clone()))
+            .is_some_and(|metadata| {
+                metadata
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == "tools")
+            })
     }
 
     /// Rank eligible routes for `tier`, best first. `probe` decides local warmth.
@@ -402,6 +446,7 @@ impl Policy {
         routes: &'a [ModelRoute],
         approved: &HashSet<String>,
         payload_tokens: u64,
+        required_capabilities: &Vec<String>,
         excluded: &HashSet<String>,
         probe: &dyn Fn(&ModelRoute) -> bool,
     ) -> Vec<(&'a ModelRoute, Billing)> {
@@ -413,6 +458,7 @@ impl Policy {
             .get("supports_tools")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let required_task_profile = t.get("task_profile").and_then(Value::as_str);
         let min_ctx = t
             .get("min_context_tokens")
             .and_then(Value::as_u64)
@@ -423,20 +469,30 @@ impl Policy {
         let mut out: Vec<_> = routes
             .iter()
             .filter(|r| r.available && !excluded.contains(&route_id(r)))
-            .filter(|r| {
-                self.raw
-                    .pointer("/phases/startup_effort_normalization/require_registry_approved")
-                    .and_then(Value::as_bool)
-                    != Some(true)
-                    || crate::auth::lifecycle::is_registry_flagship(r, routes)
-            })
+            .filter(|r| self.registry_approved(r))
             .map(|r| (r, self.classify(r, approved)))
             .filter(|(_, b)| self.allowed(*b) && prefer.iter().any(|p| p == b.as_str()))
             .filter(|(r, _)| !need_tools || self.supports_tools(r))
-            // Unknown window passes only when no floor applies.
-            // Most live routes (oauth, local) advertise no window: they stay eligible and
-            // only routes with a known, too-small window are dropped.
-            .filter(|(r, _)| self.context_window(r).is_none_or(|c| c >= need_ctx))
+            .filter(|(r, _)| self.context_window(r).is_some_and(|c| c >= need_ctx))
+            .filter(|(r, _)| {
+                if required_capabilities.is_empty() {
+                    return true;
+                }
+                self.models
+                    .get(&(r.provider.clone(), r.model.clone()))
+                    .map_or(false, |p| {
+                        required_capabilities
+                            .iter()
+                            .all(|c| p.capabilities.contains(c))
+                    })
+            })
+            .filter(|(r, _)| {
+                required_task_profile.map_or(true, |profile| {
+                    self.models
+                        .get(&(r.provider.clone(), r.model.clone()))
+                        .map_or(false, |p| p.task_profiles.contains(&profile.to_string()))
+                })
+            })
             // A local route is only eligible while its endpoint answers within 2s.
             .filter(|(r, b)| *b != Billing::Local || probe(r))
             .collect();
@@ -582,7 +638,7 @@ pub(crate) fn pick(
         .entry(key)
         .or_insert_with(|| (String::new(), HashMap::new()));
     let excluded = live_exclusions(entry);
-    let ranked = policy.rank(tier, routes, &approved, 0, &excluded, probe);
+    let ranked = policy.rank(tier, routes, &approved, 0, &vec![], &excluded, probe);
     if let Some((r, b)) = ranked.iter().find(|(r, _)| route_id(r) == entry.0) {
         return Some(((*r).clone(), *b, true));
     }
@@ -710,6 +766,10 @@ pub(crate) fn set_manual_pin(session_id: &str, spec: &str, route: &str) {
     });
 }
 
+pub(crate) fn clear_manual_pin(session_id: &str) {
+    with_state(|st| st.manual_pins.remove(session_id));
+}
+
 /// `(spec, route id, breaker cooldown_until)` of the session's manual pin.
 pub(crate) fn manual_pin(session_id: &str) -> Option<(String, String, Option<u64>)> {
     with_state(|st| {
@@ -721,6 +781,7 @@ pub(crate) fn manual_pin(session_id: &str) -> Option<(String, String, Option<u64
 }
 
 /// Open the pinned route's breaker so an explicit throttle can fall back.
+#[cfg(test)]
 pub(crate) fn throttle_pin(policy: &Policy, route: &str) -> Option<u64> {
     with_state(|st| match st.breakers.get(route) {
         Some(until) => *until,
@@ -1056,8 +1117,10 @@ pub(crate) fn dispatch(
     let max_local = policy.max_local();
     let mut claimed = None;
     // A live manual pin beats tier classification for this session.
-    if let Some((_, pin, None)) = manual_pin(session_id)
-        && let Some(r) = routes.iter().find(|r| route_id(r) == pin)
+    if let Some((_, pin, _)) = manual_pin(session_id)
+        && let Some(r) = routes
+            .iter()
+            .find(|r| route_id(r) == pin && policy.registry_approved(r))
     {
         let billing = policy.classify(r, &approved);
         return Some(Dispatch {
@@ -1085,7 +1148,15 @@ pub(crate) fn dispatch(
             {
                 excluded.extend(live_exclusions(entry));
             }
-            let ranked = policy.rank(tier, routes, &approved, payload_tokens, &excluded, probe);
+            let ranked = policy.rank(
+                tier,
+                routes,
+                &approved,
+                payload_tokens,
+                &Vec::new(),
+                &excluded,
+                probe,
+            );
             let pinned = match pins().lock() {
                 Ok(m) => m
                     .get(&(session_id.to_string(), tier.to_string()))
@@ -1146,6 +1217,71 @@ pub(crate) fn dispatch(
         drop(prev);
     }
     out
+}
+
+pub(crate) fn empty_stop_failover(
+    routes: &[ModelRoute],
+    current_model: &str,
+    current_api_method: Option<&str>,
+    excluded: &HashSet<String>,
+) -> Option<ModelRoute> {
+    empty_stop_failover_with_policy(
+        &Policy::load()?,
+        routes,
+        current_model,
+        current_api_method,
+        excluded,
+    )
+}
+
+fn empty_stop_failover_with_policy(
+    policy: &Policy,
+    routes: &[ModelRoute],
+    current_model: &str,
+    current_api_method: Option<&str>,
+    excluded: &HashSet<String>,
+) -> Option<ModelRoute> {
+    let mut matching = routes.iter().filter(|r| {
+        r.model == current_model && current_api_method.is_none_or(|m| m == r.api_method)
+    });
+    let current = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    let metadata = policy
+        .models
+        .get(&(current.provider.clone(), current.model.clone()))?;
+    let failed_providers: HashSet<&str> = routes
+        .iter()
+        .filter(|r| excluded.contains(&route_id(r)))
+        .map(|r| r.provider.as_str())
+        .chain(std::iter::once(current.provider.as_str()))
+        .collect();
+    policy
+        .rank(
+            PARENT_TIER,
+            routes,
+            &approved_profiles(),
+            0,
+            &metadata.capabilities,
+            excluded,
+            &local_probe,
+        )
+        .into_iter()
+        .find(|(r, _)| {
+            !failed_providers.contains(r.provider.as_str())
+                && policy
+                    .models
+                    .get(&(r.provider.clone(), r.model.clone()))
+                    .is_some_and(|candidate| {
+                        candidate.context_window >= metadata.context_window
+                            && metadata
+                                .task_profiles
+                                .iter()
+                                .all(|profile| candidate.task_profiles.contains(profile))
+                    })
+        })
+        .map(|(r, _)| r.clone())
 }
 
 #[cfg(test)]

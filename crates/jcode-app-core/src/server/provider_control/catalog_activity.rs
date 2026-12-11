@@ -4,6 +4,7 @@ pub(super) fn available_models_snapshot_from_provider(
     provider: &Arc<dyn Provider>,
 ) -> ModelCatalogSnapshot {
     let mut snapshot = ModelCatalogSnapshot::from_provider(provider.as_ref());
+    super::super::model_refresh::gate_catalog(&mut snapshot);
     crate::model_usage::enrich_routes(&mut snapshot.model_routes);
     snapshot.picker_policy =
         match super::super::model_refresh::picker_startup_priority(&snapshot.model_routes) {

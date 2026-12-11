@@ -1,4 +1,4 @@
-use super::response_recovery::MalformedToolCallInfo;
+use super::response_recovery::{EmptyStopRecovery, MalformedToolCallInfo};
 use super::streaming::StreamUsageRecorder;
 use super::*;
 
@@ -38,7 +38,7 @@ impl Agent {
         let trace = trace_enabled();
         let mut context_limit_retries = 0u32;
         let mut incomplete_continuations = 0u32;
-        let mut empty_post_tool_continuations = 0u32;
+        let mut empty_post_tool_continuations = EmptyStopRecovery::default();
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
         self.harness_begin_turn();
@@ -1336,6 +1336,10 @@ impl Agent {
                 &mut tool_calls,
                 assistant_message_id.as_ref(),
             );
+
+            if !tool_calls.is_empty() {
+                empty_post_tool_continuations.attempts = 0;
+            }
 
             if tool_calls.is_empty() && !generated_image_contexts.is_empty() {
                 for blocks in generated_image_contexts.drain(..) {

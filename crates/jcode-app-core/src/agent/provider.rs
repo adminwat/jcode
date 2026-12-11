@@ -258,7 +258,7 @@ impl Agent {
         )
     }
 
-    fn set_route_selection_from_provider_state_event(
+    pub(super) fn set_route_selection_from_provider_state_event(
         &mut self,
         selection: &crate::provider::RouteSelection,
         source: crate::provider::ProviderModelSelectionSource,

@@ -2,6 +2,8 @@ use super::*;
 
 fn policy() -> CompactionPolicy {
     CompactionPolicy::from_policy(&serde_json::json!({"invariants": {"compaction": {
+        "working_token_ceiling": 100000,
+        "deep_reclaim_target_tokens": 50000,
         "working_trigger_ratio": {"persistent": 0.8, "stateless": 0.7},
         "safety_ceiling_ratio": 0.9,
         "min_reclaim_tokens": 8000,
@@ -18,6 +20,8 @@ fn with_policy<R>(f: impl FnOnce(&std::path::Path) -> R) -> R {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("routing-policy.json");
     let doc = serde_json::json!({"invariants": {"compaction": {
+        "working_token_ceiling": 100000,
+        "deep_reclaim_target_tokens": 50000,
         "working_trigger_ratio": {"persistent": 0.8, "stateless": 0.7},
         "safety_ceiling_ratio": 0.9, "min_reclaim_tokens": 8000,
         "thrash": {"window_rounds": 12, "max_compactions_per_window": 2},

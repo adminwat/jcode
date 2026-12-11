@@ -161,6 +161,7 @@ fn provider_catalog_snapshot(provider: &dyn Provider) -> ModelCatalogSnapshot {
         .map(|pin| format!("{model}@{pin}"))
         .unwrap_or(model);
     let mut snapshot = ModelCatalogSnapshot::from_provider(provider);
+    super::model_refresh::gate_catalog(&mut snapshot);
     // Server selection metadata includes explicit upstream pins, independently
     // of how a provider obtains its shared catalog contents.
     snapshot.provider_name = Some(provider.display_name());

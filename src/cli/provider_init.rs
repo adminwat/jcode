@@ -1471,7 +1471,15 @@ pub async fn init_provider_for_run(
     model: Option<&str>,
     allow_login_bootstrap: bool,
 ) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_model_policy(choice, model, false, allow_login_bootstrap, false, true).await
+    init_provider_with_model_policy(
+        choice,
+        model,
+        false,
+        allow_login_bootstrap,
+        false,
+        ModelAdmission::Strict,
+    )
+    .await
 }
 
 /// A daemon must expose account and sign-in APIs before credentials exist.
@@ -1488,6 +1496,15 @@ pub async fn init_provider_quiet(
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
     init_provider_with_options(choice, model, false, true, false).await
+}
+
+/// Discovery must work before a registry exists. This runtime is never used to dispatch a turn.
+pub async fn init_provider_for_catalog(
+    choice: &ProviderChoice,
+    model: Option<&str>,
+) -> Result<Arc<dyn provider::Provider>> {
+    init_provider_with_model_policy(choice, model, false, false, false, ModelAdmission::Catalog)
+        .await
 }
 
 pub async fn init_provider_for_validation(
@@ -1511,20 +1528,25 @@ async fn init_provider_with_options(
         show_init_messages,
         allow_login_bootstrap,
         allow_deferred_auth,
-        false,
+        ModelAdmission::Lenient,
     )
     .await
 }
 
-/// `strict_model`: a requested model that cannot be applied is an error
-/// instead of a warning.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModelAdmission {
+    Lenient,
+    Strict,
+    Catalog,
+}
+
 async fn init_provider_with_model_policy(
     choice: &ProviderChoice,
     model: Option<&str>,
     show_init_messages: bool,
     allow_login_bootstrap: bool,
     allow_deferred_auth: bool,
-    strict_model: bool,
+    admission: ModelAdmission,
 ) -> Result<Arc<dyn provider::Provider>> {
     // Provider construction resolves concrete runtimes through the base
     // crate's external-runtime registry (composition-root pattern). The
@@ -1897,6 +1919,10 @@ async fn init_provider_with_model_policy(
         })?;
     }
 
+    if admission == ModelAdmission::Catalog {
+        return Ok(provider);
+    }
+
     if crate::routing_policy::policy_path().is_none()
         && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
         && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
@@ -1916,7 +1942,7 @@ async fn init_provider_with_model_policy(
         crate::server::reconcile_startup_provider(provider.as_ref(), model)?;
     } else if let Some(model_name) = model {
         if let Err(e) = provider.set_model(model_name) {
-            if strict_model {
+            if admission == ModelAdmission::Strict {
                 anyhow::bail!("Failed to select model '{model_name}': {e}");
             }
             init_notice(&format!(

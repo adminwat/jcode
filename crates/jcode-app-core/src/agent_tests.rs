@@ -632,6 +632,9 @@ impl Provider for NativeCompactionStreamProvider {
                 }))
                 .await;
             let _ = tx
+                .send(Ok(StreamEvent::TextDelta("compacted".into())))
+                .await;
+            let _ = tx
                 .send(Ok(StreamEvent::MessageEnd {
                     stop_reason: Some("end_turn".to_string()),
                 }))
@@ -2322,23 +2325,6 @@ async fn tool_snapshot_is_stable_without_new_mcp_tools() {
 }
 
 #[test]
-fn empty_post_tool_response_gets_more_than_one_retry() {
-    // Regression guard for the Claude Opus 5 benchmark incident. A provider can
-    // return an empty response immediately after tool results; that is a
-    // transient hiccup, not a finished task. With only one retry allowed, a
-    // single empty response (observed once in 43 turns) ended a 20-hour agent
-    // run with the work half-done and the submission unoptimized.
-    const {
-        assert!(
-            Agent::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS > 1,
-            "a single retry lets one transient empty response end a long run"
-        );
-        // Bounded, so a genuinely finished agent still exits instead of looping.
-        assert!(Agent::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS <= 10);
-    }
-}
-
-#[test]
 fn output_budget_truncation_requests_a_continuation() {
     // Regression guard for the Claude Opus 5 benchmark incident. A turn cut off
     // by the output budget reports stop_reason=max_tokens and can contain zero
@@ -2535,13 +2521,22 @@ async fn empty_post_tool_response_is_retried_in_shared_helper() {
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
 
-    let mut attempts = 0u32;
+    let policy_home = tempfile::tempdir().unwrap();
+    let policy_path = policy_home.path().join("routing-policy.json");
+    std::fs::write(
+        &policy_path,
+        r#"{"invariants":{"empty_stop":{"max_empty_stop_retries":2}}}"#,
+    )
+    .unwrap();
+    let previous_policy = std::env::var_os("JCODE_ROUTING_POLICY");
+    crate::env::set_var("JCODE_ROUTING_POLICY", &policy_path);
+    let mut attempts = super::response_recovery::EmptyStopRecovery::default();
     // Empty response right after tool results: inject continuation.
     let retried = agent
         .maybe_continue_empty_post_tool_response(true, true, Some("stop"), &mut attempts)
         .expect("helper must not error");
     assert!(retried);
-    assert_eq!(attempts, 1);
+    assert_eq!(attempts.attempts, 1);
     let recovery = agent
         .session
         .messages
@@ -2566,24 +2561,34 @@ async fn empty_post_tool_response_is_retried_in_shared_helper() {
         .expect("helper must not error");
     assert!(!retried);
 
-    // Visible output or no recent tool result: no retry.
+    // Visible output resets consecutive failures.
     assert!(
         !agent
             .maybe_continue_empty_post_tool_response(false, true, Some("stop"), &mut attempts)
             .unwrap()
     );
+    assert_eq!(attempts.attempts, 0);
+    // A first response with no preceding tools must recover too.
+    for expected in 1..=2 {
+        assert!(
+            agent
+                .maybe_continue_empty_post_tool_response(true, false, Some("stop"), &mut attempts)
+                .unwrap()
+        );
+        assert_eq!(attempts.attempts, expected);
+    }
+    // No compatible provider exists in this fixture, so exhaustion fails closed.
+    let error = agent
+        .maybe_continue_empty_post_tool_response(true, false, Some("stop"), &mut attempts)
+        .unwrap_err();
+    match previous_policy {
+        Some(value) => crate::env::set_var("JCODE_ROUTING_POLICY", value),
+        None => crate::env::remove_var("JCODE_ROUTING_POLICY"),
+    }
     assert!(
-        !agent
-            .maybe_continue_empty_post_tool_response(true, false, Some("stop"), &mut attempts)
-            .unwrap()
-    );
-
-    // Retry budget is bounded.
-    attempts = Agent::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS;
-    assert!(
-        !agent
-            .maybe_continue_empty_post_tool_response(true, true, Some("stop"), &mut attempts)
-            .unwrap()
+        error
+            .to_string()
+            .contains("no capability-matched provider remains")
     );
 }
 
@@ -2689,6 +2694,107 @@ async fn stranded_tool_use_stop_continues_instead_of_ending_the_turn() {
 
 #[path = "agent_tests/system_prompt_reminder.rs"]
 mod system_prompt_reminder;
+
+#[derive(Clone, Default)]
+struct EmptyStopProvider {
+    calls: Arc<std::sync::Mutex<usize>>,
+}
+
+#[async_trait]
+impl Provider for EmptyStopProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let call = {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            *calls
+        };
+        let (tx, rx) = tokio_mpsc::channel(8);
+        tokio::spawn(async move {
+            if call > 1 {
+                let _ = tx
+                    .send(Ok(StreamEvent::TextDelta("recovered".into())))
+                    .await;
+            }
+            let _ = tx
+                .send(Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("stop".into()),
+                }))
+                .await;
+        });
+        Ok(Box::pin(ReceiverStream::new(rx)))
+    }
+
+    fn name(&self) -> &str {
+        std::any::type_name::<Self>()
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn empty_stop_continues_in_both_turn_loops() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("routing-policy.json");
+    let policy = serde_json::json!({"invariants": {
+        "empty_stop": {"max_empty_stop_retries": 1},
+        "directive": {
+            "schema_version": 1, "precedence": "latest_user",
+            "mode_pattern": r"(?im)^execution mode:\s*([^\r\n]+)",
+            "default_mode": "Unspecified", "inherit_mode_without_declaration": true,
+            "reject_summary_mode_change": true,
+            "authority_template": "Execution Mode: {execution_mode}\nHash: {directive_hash}\n{directive}",
+            "telemetry": {"hook": "directive", "transition": "mode_transition", "continuity": "continuity", "rejected": "rejected"}
+        }
+    }});
+    std::fs::write(&path, policy.to_string()).unwrap();
+    let previous = std::env::var_os("JCODE_ROUTING_POLICY");
+    unsafe {
+        std::env::set_var("JCODE_ROUTING_POLICY", &path);
+    }
+    let mut results = Vec::new();
+    for streaming in [false, true] {
+        let fixture = EmptyStopProvider::default();
+        let calls = fixture.calls.clone();
+        let provider: Arc<dyn Provider> = Arc::new(fixture);
+        let registry = Registry::new(provider.clone()).await;
+        let mut agent = Agent::new(provider, registry);
+        let result = if streaming {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let result = agent
+                .run_once_streaming_mpsc("continue task", Vec::new(), None, tx)
+                .await;
+            let mut text = String::new();
+            while let Ok(event) = rx.try_recv() {
+                if let ServerEvent::TextDelta { text: delta } = event {
+                    text.push_str(&delta);
+                }
+            }
+            result.map(|_| text)
+        } else {
+            agent.run_once_capture("continue task").await
+        };
+        results.push((result, *calls.lock().unwrap()));
+    }
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("JCODE_ROUTING_POLICY", value),
+            None => std::env::remove_var("JCODE_ROUTING_POLICY"),
+        }
+    }
+    for (result, calls) in results {
+        assert!(result.unwrap().contains("recovered"));
+        assert_eq!(calls, 2);
+    }
+}
 
 #[derive(Clone, Default)]
 struct FableGuardrailProvider {

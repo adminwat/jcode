@@ -86,20 +86,19 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     if !super::provider_control::automatic_failover_source_is_pool_member(agent) {
         return None;
     }
-    // A manual pin holds unless its route's breaker is open.
-    if let Some((spec, route, until)) = best_fit_router::manual_pin(agent.session_id())
-        && until.is_none()
-    {
-        let throttled = current_spec(agent) == spec
-            && best_fit_router::step_down_reason(error).is_some()
-            && best_fit_router::Policy::load()
-                .and_then(|p| best_fit_router::throttle_pin(&p, &route))
-                .is_some();
-        if !throttled {
+    // A transient timeout or rate limit does not revoke an explicit user pick.
+    if best_fit_router::manual_pin(agent.session_id()).is_some() {
+        if !jcode_provider_core::error_looks_like_credential_failure(error) {
             return None;
         }
+        best_fit_router::clear_manual_pin(agent.session_id());
     }
-    let routes = agent.model_routes();
+    let policy = best_fit_router::Policy::load()?;
+    let routes: Vec<_> = agent
+        .model_routes()
+        .into_iter()
+        .filter(|route| policy.registry_approved(route))
+        .collect();
     let route_for_spec = |spec: &str| {
         routes
             .iter()
@@ -112,13 +111,11 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         && let Some(spec) = prompt.target_route.as_deref()
         && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
     {
-        let route = route_for_spec(spec);
+        let route = route_for_spec(spec)?;
         return Some(FailoverTarget {
-            selection: route.map(RouteSelection::from_model_route),
+            selection: Some(RouteSelection::from_model_route(route)),
             spec: spec.to_string(),
-            label: route
-                .map(describe_route)
-                .unwrap_or_else(|| prompt.to_label.clone()),
+            label: describe_route(route),
         });
     }
 
@@ -173,18 +170,10 @@ pub(super) fn current_spec(agent: &Agent) -> String {
         .unwrap_or(model)
 }
 
-/// Client auto-switch veto: a live manual pin blocks it unless the limit error
-/// hit the pinned route itself, in which case its breaker opens and fallback is allowed.
+/// Client auto-switch requests carry no terminal failure evidence.
 pub(super) fn manual_pin_veto(agent: &Agent, automatic: bool) -> Option<&'static str> {
-    let blocked = automatic
-        && best_fit_router::manual_pin(agent.session_id()).is_some_and(|(spec, route, until)| {
-            until.is_none()
-                && !(current_spec(agent) == spec
-                    && best_fit_router::Policy::load()
-                        .and_then(|p| best_fit_router::throttle_pin(&p, &route))
-                        .is_some())
-        });
-    blocked.then_some("a manual pin is active and its route is not throttled")
+    (automatic && best_fit_router::manual_pin(agent.session_id()).is_some())
+        .then_some("an explicit model pin is active")
 }
 
 /// Apply a client route pick; a manual one (not automatic) becomes the session pin.
@@ -193,6 +182,14 @@ pub(super) fn set_route_recording_pin(
     selection: &RouteSelection,
     automatic: bool,
 ) -> anyhow::Result<()> {
+    let policy = best_fit_router::Policy::load()
+        .ok_or_else(|| anyhow::anyhow!("missing or invalid routing policy"))?;
+    anyhow::ensure!(
+        agent.model_routes().iter().any(|route| {
+            policy.registry_approved(route) && RouteSelection::from_model_route(route) == *selection
+        }),
+        "requested route is not registry approved"
+    );
     agent.set_route_selection(selection)?;
     record_manual_pin(agent, selection, automatic);
     Ok(())
@@ -223,13 +220,25 @@ pub(super) fn record_manual_pin(agent: &Agent, selection: &RouteSelection, autom
 /// Apply a bare `/model <name>` pick and persist it as the session pin:
 /// SetModel only ever comes from the picker or `/model`, an explicit choice.
 pub(super) fn set_model_recording_pin(agent: &mut Agent, model: &str) -> anyhow::Result<()> {
+    let policy = best_fit_router::Policy::load()
+        .ok_or_else(|| anyhow::anyhow!("missing or invalid routing policy"))?;
+    anyhow::ensure!(
+        agent.model_routes().iter().any(|route| {
+            policy.registry_approved(route)
+                && (route.model == model
+                    || RouteSelection::from_model_route(route).routed_model_spec() == model)
+        }),
+        "requested model is not registry approved: {model}"
+    );
     agent.set_model(model)?;
     let spec = current_spec(agent);
     let model = agent.provider_model();
     let route = agent
         .model_routes()
         .iter()
-        .find(|r| r.model == model)
+        .find(|r| {
+            r.model == model && RouteSelection::from_model_route(r).routed_model_spec() == spec
+        })
         .map(best_fit_router::route_id)
         .unwrap_or_else(|| spec.clone());
     best_fit_router::set_manual_pin(agent.session_id(), &spec, &route);
@@ -244,8 +253,12 @@ pub(super) fn restore_manual_pin(agent: &mut Agent, event_tx: &mpsc::UnboundedSe
         return;
     };
     if until.is_none() && current_spec(agent) != spec {
+        let policy = best_fit_router::Policy::load();
         let route = agent.model_routes().into_iter().find(|r| {
-            r.available && RouteSelection::from_model_route(r).routed_model_spec() == spec
+            policy
+                .as_ref()
+                .is_some_and(|policy| policy.registry_approved(r))
+                && RouteSelection::from_model_route(r).routed_model_spec() == spec
         });
         if let Some(route) = route {
             let target = FailoverTarget {

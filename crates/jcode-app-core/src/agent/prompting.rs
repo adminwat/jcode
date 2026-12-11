@@ -48,7 +48,8 @@ impl Agent {
                 .map(|route| {
                     let mut value = route.with_effort_capabilities(self.provider.as_ref())?;
                     value["registry_approved"] = serde_json::json!(
-                        crate::auth::lifecycle::is_registry_flagship(route, &catalog)
+                        crate::server::turn_failover::best_fit_router::Policy::load()
+                            .is_some_and(|policy| policy.registry_approved(route))
                     );
                     Ok(value)
                 })
@@ -107,9 +108,15 @@ impl Agent {
                 .map(str::to_owned)
                 .collect()
         } else {
+            let policy = crate::server::turn_failover::best_fit_router::Policy::load()
+                .ok_or_else(|| anyhow::anyhow!("missing or invalid routing policy"))?;
             let routes = self.provider.model_routes();
-            let route = routes.iter().find(|route| route.available && route.model == model)
-                .ok_or_else(|| anyhow::anyhow!("startup routing model is not available in the authenticated catalog: {model}"))?;
+            let route = routes
+                .iter()
+                .find(|route| policy.registry_approved(route) && route.model == model)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("startup routing model is not registry approved: {model}")
+                })?;
             route.supported_effort_levels(self.provider.as_ref())?
         };
         anyhow::ensure!(
@@ -121,13 +128,6 @@ impl Agent {
         );
 
         if !model_pinned {
-            anyhow::ensure!(
-                self.provider
-                    .model_routes()
-                    .iter()
-                    .any(|route| route.available && route.model == model),
-                "startup routing model is not available in the authenticated catalog: {model}"
-            );
             if model != self.provider.model() {
                 self.set_model_from_startup_routing(&model)?;
                 logging::info(&format!("startup routing: model -> {model}"));

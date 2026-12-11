@@ -22,6 +22,12 @@ fn picker_shared_loader_rejects_missing_admission_metadata() {
         std::fs::write(&path, invalid.to_string()).unwrap();
         rejected.push((key, Policy::load().is_none()));
     }
+    for approval in [Value::Null, serde_json::json!(false)] {
+        let mut invalid = raw.clone();
+        invalid["invariants"]["dynamic_model_registry"]["require_registry_approved"] = approval;
+        std::fs::write(&path, invalid.to_string()).unwrap();
+        rejected.push(("require_registry_approved", Policy::load().is_none()));
+    }
     match previous {
         Some(value) => jcode_base::env::set_var("JCODE_ROUTING_POLICY", value),
         None => jcode_base::env::remove_var("JCODE_ROUTING_POLICY"),
@@ -142,5 +148,5 @@ fn automatic_rank_excludes_legacy_registry_candidates() {
     });
     let policy = Policy::from_json(&raw.to_string()).unwrap();
     let legacy = vec![route("retired-catalog-entry", "gemini", "", Some(RouteBillingKind::Subscription), 0)];
-    assert!(policy.rank(PARENT_TIER, &legacy, &approved(), 0, &HashSet::new(), &|_| true).is_empty());
+    assert!(policy.rank(PARENT_TIER, &legacy, &approved(), 0, &vec![], &HashSet::new(), &|_| true).is_empty());
 }

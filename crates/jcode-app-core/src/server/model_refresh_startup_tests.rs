@@ -57,8 +57,8 @@ fn startup_reconciliation_preserves_approved_current_credentials() {
     jcode_base::env::set_var("JCODE_HOME", directory.path());
     let probe = StartupProbe {
         route: ModelRoute {
-            model: crate::provider::ALL_OPENAI_MODELS[0].to_owned(),
-            provider: "openai".into(),
+            model: raw["models"][2]["model"].as_str().unwrap().to_owned(),
+            provider: raw["models"][2]["provider"].as_str().unwrap().to_owned(),
             api_method: "openai-oauth".into(),
             available: true,
             detail: "context ~1000000 tokens".into(),

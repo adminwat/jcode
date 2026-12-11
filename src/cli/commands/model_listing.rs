@@ -23,7 +23,7 @@ pub async fn run_model_command(
     emit_json: bool,
     verbose: bool,
 ) -> Result<()> {
-    let provider = super::super::provider_init::init_provider_quiet(choice, model).await?;
+    let provider = super::super::provider_init::init_provider_for_catalog(choice, model).await?;
 
     if let Err(err) = provider.prefetch_models().await
         && !super::super::output::quiet_enabled()

@@ -1,5 +1,109 @@
 use super::*;
 
+#[test]
+fn empty_stop_budget_is_registry_owned_and_strict() {
+    for retries in [0, 1, 7, u32::MAX] {
+        let value =
+            serde_json::json!({"invariants":{"empty_stop":{"max_empty_stop_retries":retries}}});
+        assert_eq!(
+            EmptyStopPolicy::from_policy(&value)
+                .unwrap()
+                .max_empty_stop_retries,
+            retries
+        );
+    }
+    for invalid in [
+        Value::Null,
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!("2"),
+        serde_json::json!(u64::from(u32::MAX) + 1),
+    ] {
+        let value =
+            serde_json::json!({"invariants":{"empty_stop":{"max_empty_stop_retries":invalid}}});
+        assert!(EmptyStopPolicy::from_policy(&value).is_err(), "{value}");
+    }
+    assert!(EmptyStopPolicy::from_policy(&serde_json::json!({})).is_err());
+}
+
+#[test]
+fn canonical_policy_is_independent_of_working_directory() {
+    let _lock = crate::storage::lock_test_env();
+    let temporary = tempfile::tempdir().unwrap();
+    let canonical = temporary.path().join("global");
+    let local = temporary.path().join("checkout");
+    let home = temporary.path().join("home");
+    for directory in [&canonical, &local, &home] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let expected = canonical.join("routing-policy.json");
+    std::fs::write(&expected, "{}").unwrap();
+    std::fs::write(local.join("routing-policy.json"), "{}").unwrap();
+    std::fs::write(home.join("routing-policy.json"), "{}").unwrap();
+    let previous_directory = std::env::current_dir().unwrap();
+    let previous: Vec<_> = [
+        "JCODE_ROUTING_POLICY",
+        "JCODE_HOME",
+        "JCODE_CONTROL_PLANE_DIRS",
+    ]
+    .into_iter()
+    .map(|key| (key, std::env::var_os(key)))
+    .collect();
+    crate::env::remove_var("JCODE_ROUTING_POLICY");
+    crate::env::set_var("JCODE_HOME", &home);
+    crate::env::set_var("JCODE_CONTROL_PLANE_DIRS", &canonical);
+    let mut results: Vec<_> = [&local, &home]
+        .into_iter()
+        .map(|directory| {
+            std::env::set_current_dir(directory).unwrap();
+            policy_path()
+        })
+        .collect();
+    let actual_home = dirs::home_dir().unwrap();
+    crate::env::set_var("JCODE_ROUTING_POLICY", "relative-policy.json");
+    for directory in [&local, &home] {
+        std::env::set_current_dir(directory).unwrap();
+        results.push(policy_path());
+    }
+    let telemetry = std::fs::read_to_string(home.join("logs/hook-telemetry.jsonl"));
+    std::env::set_current_dir(previous_directory).unwrap();
+    for (key, value) in previous {
+        match value {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+    }
+    assert_eq!(
+        results,
+        vec![
+            Some(expected.clone()),
+            Some(expected.clone()),
+            Some(actual_home.join("relative-policy.json")),
+            Some(actual_home.join("relative-policy.json"))
+        ]
+    );
+    let events: Vec<Value> = telemetry
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "canonical_precedence_resolved"
+                && event["action"] == "canonical_invariant_wins"
+                && event["canonical_policy"] == expected.to_string_lossy().as_ref()
+                && event["ignored_cwd_policy"]
+                    == local
+                        .join("routing-policy.json")
+                        .canonicalize()
+                        .unwrap()
+                        .to_string_lossy()
+                        .as_ref()),
+        "{events:?}"
+    );
+}
+
 fn block() -> Value {
     serde_json::json!({"invariants": {"transport": {
         "cooldown_base_s": 30, "cooldown_max_s": 600, "jitter_fraction": 0.2,

@@ -75,6 +75,93 @@ fn approved() -> HashSet<String> {
 }
 
 #[test]
+fn registry_membership_gates_pinned_dispatch_and_catalogs() {
+    with_tmp_state(|| {
+        let mut raw: Value = serde_json::from_str(POLICY).unwrap();
+        raw["phases"]["startup_phase"] = serde_json::json!("planning");
+        raw["phases"]["startup_effort_normalization"] =
+            serde_json::json!({"require_registry_approved": true});
+        raw["phases"]["local_preferences"] = serde_json::json!({
+            "unapproved_primary": "registry_primary", "unapproved_background": "clear",
+            "telemetry_event": "model_preferences_reconciled"
+        });
+        let mut candidates = routes();
+        let selected = candidates[2].clone();
+        let mut unknown = selected.clone();
+        unknown.model = format!("{}-{}", selected.model, std::process::id());
+        candidates.push(unknown.clone());
+        let policy = Policy::from_json(&raw.to_string()).unwrap();
+        assert!(policy.registry_approved(&selected));
+        assert!(!policy.registry_approved(&unknown));
+        set_manual_pin("registry-pin", &unknown.model, &route_id(&unknown));
+        let picked = dispatch(
+            &policy,
+            "registry-pin",
+            "design architecture",
+            &candidates,
+            &|_| true,
+            std::process::id(),
+        )
+        .unwrap();
+        assert_ne!(picked.route.model, unknown.model);
+        set_manual_pin("registry-pin", &selected.model, &route_id(&selected));
+        assert!(policy.trip(&route_id(&selected), "429"));
+        for prompt in ["design architecture", "implement parser"] {
+            let picked = dispatch(
+                &policy,
+                "registry-pin",
+                prompt,
+                &candidates,
+                &|_| true,
+                std::process::id(),
+            )
+            .unwrap();
+            assert_eq!(picked.route.model, selected.model);
+        }
+        clear_manual_pin("registry-pin");
+        assert!(manual_pin("registry-pin").is_none());
+        let picked = dispatch(
+            &policy,
+            "registry-pin",
+            "design architecture",
+            &candidates,
+            &|_| true,
+            std::process::id(),
+        )
+        .unwrap();
+        assert_ne!(picked.route.model, selected.model);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("policy.json");
+        std::fs::write(&path, raw.to_string()).unwrap();
+        let previous = std::env::var_os("JCODE_ROUTING_POLICY");
+        jcode_base::env::set_var("JCODE_ROUTING_POLICY", &path);
+        let mut snapshot = jcode_provider_core::ModelCatalogSnapshot::new(
+            None,
+            None,
+            candidates.iter().map(|route| route.model.clone()).collect(),
+            candidates,
+        );
+        crate::server::model_refresh::gate_catalog(&mut snapshot);
+        let admitted = snapshot.clone();
+        jcode_base::env::set_var("JCODE_ROUTING_POLICY", "off");
+        crate::server::model_refresh::gate_catalog(&mut snapshot);
+        match previous {
+            Some(value) => jcode_base::env::set_var("JCODE_ROUTING_POLICY", value),
+            None => jcode_base::env::remove_var("JCODE_ROUTING_POLICY"),
+        }
+        assert!(!admitted.model_routes.is_empty());
+        assert!(
+            admitted
+                .model_routes
+                .iter()
+                .all(|route| policy.registry_approved(route))
+        );
+        assert!(!admitted.available_models.contains(&unknown.model));
+        assert!(snapshot.model_routes.is_empty() && snapshot.available_models.is_empty());
+    });
+}
+
+#[test]
 fn blocks_unapproved_metered_and_browser() {
     let p = Policy::from_json(POLICY).unwrap();
     let r = routes();
@@ -91,7 +178,15 @@ fn blocks_unapproved_metered_and_browser() {
 fn deep_tier_prefers_oauth_highest_reasoning_with_tools() {
     let p = Policy::from_json(POLICY).unwrap();
     let r = routes();
-    let ranked = p.rank(PARENT_TIER, &r, &approved(), 0, &HashSet::new(), &|_| true);
+    let ranked = p.rank(
+        PARENT_TIER,
+        &r,
+        &approved(),
+        0,
+        &vec![],
+        &HashSet::new(),
+        &|_| true,
+    );
     assert_eq!(ranked[0].0.model, "m-oauth-big");
     assert!(
         ranked
@@ -104,10 +199,26 @@ fn deep_tier_prefers_oauth_highest_reasoning_with_tools() {
 fn shard_tier_conserves_quota_and_local_needs_probe() {
     let p = Policy::from_json(POLICY).unwrap();
     let r = routes();
-    let warm = p.rank(SWARM_TIER, &r, &approved(), 0, &HashSet::new(), &|_| true);
+    let warm = p.rank(
+        SWARM_TIER,
+        &r,
+        &approved(),
+        0,
+        &vec![],
+        &HashSet::new(),
+        &|_| true,
+    );
     assert_eq!(warm[0].0.model, "m-local");
     assert_eq!(warm[1].0.model, "m-approved");
-    let cold = p.rank(SWARM_TIER, &r, &approved(), 0, &HashSet::new(), &|_| false);
+    let cold = p.rank(
+        SWARM_TIER,
+        &r,
+        &approved(),
+        0,
+        &vec![],
+        &HashSet::new(),
+        &|_| false,
+    );
     assert_eq!(cold[0].0.model, "m-approved");
 }
 
@@ -245,9 +356,15 @@ fn context_floor_and_payload_escalation() {
         ctx_route("small", "x-oauth@a", "context ~70000 tokens", 50),
         ctx_route("big", "x-oauth@a", "context ~200000 tokens", 10),
     ];
-    let code = p.rank(CODE_TIER, &r, &HashSet::new(), 0, &HashSet::new(), &|_| {
-        true
-    });
+    let code = p.rank(
+        CODE_TIER,
+        &r,
+        &HashSet::new(),
+        0,
+        &vec![],
+        &HashSet::new(),
+        &|_| true,
+    );
     assert_eq!(code.len(), 2);
     assert_eq!(
         p.rank(
@@ -255,6 +372,7 @@ fn context_floor_and_payload_escalation() {
             &r,
             &HashSet::new(),
             0,
+            &vec![],
             &HashSet::new(),
             &|_| true
         )[0]
@@ -268,6 +386,7 @@ fn context_floor_and_payload_escalation() {
         &r,
         &HashSet::new(),
         50_000,
+        &vec![],
         &HashSet::new(),
         &|_| true,
     );
@@ -356,9 +475,17 @@ fn metered_budget_steps_down_to_zero_marginal_cost() {
         let approved: HashSet<String> = ["paid".to_string()].into();
         // parallel_shard prefers metered_approved after local.
         assert_eq!(
-            p.rank(SWARM_TIER, &r, &approved, 0, &HashSet::new(), &|_| true)[0]
-                .0
-                .model,
+            p.rank(
+                SWARM_TIER,
+                &r,
+                &approved,
+                0,
+                &vec![],
+                &HashSet::new(),
+                &|_| true
+            )[0]
+            .0
+            .model,
             "paid"
         );
         with_state(|s| s.metered_tokens.insert("s-bud".into(), u64::MAX / 2));
@@ -435,13 +562,154 @@ fn live_shaped_routes_without_metadata_resolve_every_tier() {
         ),
     ];
     for tier in ALL_TIERS {
-        let ranked = p.rank(tier, &r, &HashSet::new(), 1_000, &HashSet::new(), &|_| true);
+        let ranked = p.rank(
+            tier,
+            &r,
+            &HashSet::new(),
+            1_000,
+            &vec![],
+            &HashSet::new(),
+            &|_| true,
+        );
         assert!(!ranked.is_empty(), "{tier} resolved nothing");
     }
-    let cold = p.rank(SWARM_TIER, &r, &HashSet::new(), 0, &HashSet::new(), &|_| {
-        false
-    });
+    let cold = p.rank(
+        SWARM_TIER,
+        &r,
+        &HashSet::new(),
+        0,
+        &vec![],
+        &HashSet::new(),
+        &|_| false,
+    );
     assert_eq!(cold[0].1, Billing::Oauth);
+}
+
+#[test]
+fn empty_stop_failover_prefers_different_provider() {
+    let mut p = Policy::from_json(POLICY).unwrap();
+    let mut r = vec![
+        ctx_route("big", "x-oauth@a", "", 50),
+        ctx_route("m-oauth-big", "x-oauth@b", "", 40),
+        ctx_route("m-oauth-small", "x-oauth@c", "", 5),
+    ];
+    for (index, route) in r.iter_mut().enumerate() {
+        let mut metadata = p
+            .models
+            .get(&(route.provider.clone(), route.model.clone()))
+            .unwrap()
+            .clone();
+        route.provider = format!("test-provider-{index}");
+        metadata.provider = route.provider.clone();
+        p.models
+            .insert((route.provider.clone(), route.model.clone()), metadata);
+    }
+    let choose = |policy: &Policy, routes: &[ModelRoute], excluded: &HashSet<String>| {
+        empty_stop_failover_with_policy(
+            policy,
+            routes,
+            &r[0].model,
+            Some(&r[0].api_method),
+            excluded,
+        )
+    };
+    let selected = choose(&p, &r, &HashSet::new()).unwrap();
+    assert_ne!(selected.provider, r[0].provider);
+    let excluded = [route_id(&r[1]), route_id(&r[2])].into_iter().collect();
+    assert!(choose(&p, &r, &excluded).is_none());
+    p.models
+        .remove(&(r[0].provider.clone(), r[0].model.clone()));
+    assert!(choose(&p, &r, &HashSet::new()).is_none());
+}
+
+#[test]
+fn capability_registry_rejects_missing_invalid_and_duplicate_metadata() {
+    let source: serde_json::Value = serde_json::from_str(POLICY).unwrap();
+    for field in [
+        "approved",
+        "deprecated",
+        "provider",
+        "model",
+        "purpose",
+        "capabilities",
+        "task_profiles",
+        "supported_effort_levels",
+        "context_window",
+    ] {
+        let mut value = source.clone();
+        value["models"][0].as_object_mut().unwrap().remove(field);
+        assert!(
+            Policy::from_json(&value.to_string()).is_none(),
+            "missing {field}"
+        );
+    }
+    for field in ["provider", "model", "purpose"] {
+        let mut value = source.clone();
+        value["models"][0][field] = serde_json::json!("");
+        assert!(
+            Policy::from_json(&value.to_string()).is_none(),
+            "empty {field}"
+        );
+    }
+    for field in ["capabilities", "task_profiles"] {
+        let mut value = source.clone();
+        value["models"][0][field] = serde_json::json!([]);
+        assert!(
+            Policy::from_json(&value.to_string()).is_none(),
+            "empty {field}"
+        );
+    }
+    for invalid in [
+        serde_json::Value::Null,
+        serde_json::json!("unknown"),
+        serde_json::json!([""]),
+    ] {
+        let mut value = source.clone();
+        value["models"][0]["supported_effort_levels"] = invalid;
+        assert!(
+            Policy::from_json(&value.to_string()).is_none(),
+            "invalid supported_effort_levels"
+        );
+    }
+    let mut value = source.clone();
+    value["models"][0]["context_window"] = serde_json::json!(0);
+    assert!(Policy::from_json(&value.to_string()).is_none());
+    let mut value = source;
+    let duplicate = value["models"][0].clone();
+    value["models"].as_array_mut().unwrap().push(duplicate);
+    assert!(Policy::from_json(&value.to_string()).is_none());
+}
+
+#[test]
+fn registry_approval_and_deprecation_gate_every_candidate() {
+    let source: serde_json::Value = serde_json::from_str(POLICY).unwrap();
+    let metadata = &source["models"][0];
+    let candidate = route(metadata["model"].as_str().unwrap(), "x-oauth", "", None, 0);
+    let mut candidate = candidate;
+    candidate.provider = metadata["provider"].as_str().unwrap().to_owned();
+    for (approved, deprecated, eligible) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+    ] {
+        let mut value = source.clone();
+        value["models"][0]["approved"] = serde_json::json!(approved);
+        value["models"][0]["deprecated"] = serde_json::json!(deprecated);
+        let policy = Policy::from_json(&value.to_string()).unwrap();
+        assert_eq!(policy.registry_approved(&candidate), eligible);
+        let routes = [candidate.clone()];
+        let ranked = policy.rank(
+            PARENT_TIER,
+            &routes,
+            &HashSet::new(),
+            0,
+            &vec![],
+            &HashSet::new(),
+            &|_| true,
+        );
+        assert_eq!(!ranked.is_empty(), eligible);
+    }
 }
 
 #[test]
@@ -555,7 +823,7 @@ fn manual_pin_survives_tier_reclassification_and_records_triggers() {
             last_trigger("s-tier"),
             Some(("manual_pin".into(), "a:small".into()))
         );
-        // Throttle: the breaker opens, the pin yields to ranking, the trigger is recorded.
+        // Transient throttling never changes the explicit user selection.
         let until = throttle_pin(&p, "small@x-oauth@a").unwrap();
         assert!(until >= now_s() + 119 && until <= now_s() + 121);
         let d = dispatch(
@@ -567,10 +835,9 @@ fn manual_pin_survives_tier_reclassification_and_records_triggers() {
             std::process::id(),
         )
         .unwrap();
-        assert_eq!(d.route.model, "big");
-        record_trigger("s-tier", "rate_limit_429", "a:big");
-        assert_eq!(last_trigger("s-tier").unwrap().0, "rate_limit_429");
-        // Cooldown expiry restores the pin on the next dispatch.
+        assert_eq!(d.route.model, "small");
+        assert_eq!(last_trigger("s-tier").unwrap().0, "manual_pin");
+        // Cooldown expiry also preserves the pin.
         with_state(|st| st.breakers.insert("small@x-oauth@a".into(), 1));
         let d = dispatch(
             &p,

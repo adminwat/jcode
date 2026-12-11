@@ -5,6 +5,12 @@ async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
+    agent.session.startup_context = Some(crate::session::StoredStartupContext {
+        session_id: agent.session.id.clone(),
+        cwd: agent.session.working_dir.clone(),
+        commands: crate::hooks::hook_commands("startup_context"),
+        context: String::new(),
+    });
     for i in 0..30 {
         agent.add_message(
             Role::User,
