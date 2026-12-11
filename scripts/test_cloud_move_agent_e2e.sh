@@ -110,6 +110,7 @@ exec bwrap --die-with-parent \
   --ro-bind "$BINARY" /opt/jcode/jcode \
   --clearenv --setenv HOME /home/cloud --setenv USER cloud --setenv PATH /opt/jcode:/usr/local/bin:/usr/bin \
   --setenv JCODE_HOME /home/cloud/.jcode --setenv JCODE_CLOUD_HOST_LABEL cloud-e2e \
+  --setenv JCODE_ROUTING_POLICY /home/cloud/.jcode/routing-policy.json \
   --setenv JCODE_RUNTIME_DIR /home/cloud/runtime --setenv XDG_RUNTIME_DIR /home/cloud/runtime \
   --setenv JCODE_TEST_WORKSPACE "$WORKSPACE" \
   --setenv JCODE_NO_AUTO_UPDATE 1 --setenv JCODE_NON_INTERACTIVE 1 --setenv JCODE_NO_TELEMETRY 1 \
@@ -123,6 +124,7 @@ chmod +x "$W/cloud-transport"
 
 export PATH="$W:$PATH"
 export JCODE_HOME=$W/local-home JCODE_CLOUD_TRANSPORT=cloud-transport JCODE_CLOUD_HOST_LABEL=laptop-e2e
+export JCODE_ROUTING_POLICY="$JCODE_HOME/routing-policy.json"
 export "${MODEL_ENV[@]}"
 unset JCODE_SESSION_ID JCODE_SOCKET
 MODEL=$(python3 - "$(dirname "$0")" "$JCODE_BIN" "$W/cloud-fs/home/.jcode" <<'PY'

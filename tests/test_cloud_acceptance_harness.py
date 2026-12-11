@@ -22,6 +22,11 @@ import fake_openai_server as provider
 
 
 class Reports(unittest.TestCase):
+    def test_agent_handoff_anchors_both_policy_namespaces(self):
+        script = (SCRIPTS / "test_cloud_move_agent_e2e.sh").read_text()
+        self.assertIn('export JCODE_ROUTING_POLICY="$JCODE_HOME/routing-policy.json"', script)
+        self.assertIn('--setenv JCODE_ROUTING_POLICY /home/cloud/.jcode/routing-policy.json', script)
+
     def test_native_catalog_projects_registry_and_rejects_missing_primary(self):
         from cloud_acceptance_policy import native_catalog_model
         with patch("cloud_acceptance_policy.Path.read_text", return_value=
