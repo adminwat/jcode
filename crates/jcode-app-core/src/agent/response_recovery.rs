@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Default)]
+pub(crate) struct EmptyStopRecovery {
+    pub(crate) attempts: u32,
+    pub(crate) excluded: std::collections::HashSet<String>,
+}
+
 /// A tool call that failed schema validation, kept so the correction and
 /// terminal error can repeat exactly what the model did wrong.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,19 +169,18 @@ impl Agent {
     pub(crate) const EMPTY_POST_TOOL_CONTINUATION_PREFIX: &str =
         "<system-reminder>The previous provider response was empty after tool results.";
 
-    /// Retry a whitespace-only final response that arrived right after tool
-    /// results, by asking the model to produce the final answer. Shared by the
-    /// non-streaming and streaming (mpsc) turn loops so their recovery
-    /// behavior cannot drift (issue #672). Returns true when a continuation
-    /// message was injected and the caller should re-issue the request.
+    /// Recover an empty normal stop, including a first response with no tools.
+    /// Both turn loops share the registry-owned retry budget and capability-
+    /// matched provider failover. Returns true after injecting a continuation.
     pub(crate) fn maybe_continue_empty_post_tool_response(
         &mut self,
         visible_text_empty: bool,
-        prompt_has_recent_tool_result: bool,
+        _prompt_has_recent_tool_result: bool,
         stop_reason: Option<&str>,
-        attempts: &mut u32,
+        recovery: &mut EmptyStopRecovery,
     ) -> Result<bool> {
-        if !visible_text_empty || !prompt_has_recent_tool_result {
+        if !visible_text_empty {
+            recovery.attempts = 0;
             return Ok(false);
         }
         // A model-side refusal is deliberate; retrying it just burns tokens.
@@ -187,16 +192,53 @@ impl Agent {
         if stop_reason.is_some_and(Self::is_pause_turn_stop_reason) {
             return Ok(false);
         }
-        if *attempts >= Self::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS {
+        if !stop_reason.is_some_and(|reason| matches!(reason.trim(), "stop" | "end_turn")) {
             return Ok(false);
         }
-        *attempts += 1;
-        logging::warn(&format!(
-            "Provider returned whitespace-only final response after tool results (stop_reason={:?}); requesting final answer continuation (attempt {}/{})",
-            stop_reason,
-            attempts,
-            Self::MAX_EMPTY_POST_TOOL_CONTINUATION_ATTEMPTS
-        ));
+        let policy =
+            jcode_base::routing_policy::EmptyStopPolicy::load().map_err(anyhow::Error::msg)?;
+        let mut event = "empty_stop_continuation";
+        if recovery.attempts >= policy.max_empty_stop_retries {
+            let routes = self.model_routes();
+            let model = self.provider_model();
+            let method = self.session_route_api_method();
+            let router = crate::server::turn_failover::best_fit_router::empty_stop_failover;
+            let target = router(&routes, &model, method.as_deref(), &recovery.excluded)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "empty-stop recovery exhausted: no capability-matched provider remains"
+                    )
+                })?;
+            for route in routes.iter().filter(|route| {
+                route.model == model
+                    && method
+                        .as_deref()
+                        .is_none_or(|method| route.api_method == method)
+            }) {
+                recovery
+                    .excluded
+                    .insert(crate::server::turn_failover::best_fit_router::route_id(
+                        route,
+                    ));
+            }
+            self.set_route_selection_from_provider_state_event(
+                &crate::provider::RouteSelection::from_model_route(&target),
+                crate::provider::ProviderModelSelectionSource::Startup,
+            )?;
+            crate::server::turn_failover::best_fit_router::clear_manual_pin(self.session_id());
+            recovery.attempts = 0;
+            event = "empty_stop_failover";
+        } else {
+            recovery.attempts += 1;
+        }
+        jcode_base::routing_policy::telemetry(
+            "empty_stop",
+            serde_json::json!({
+                "event": event, "attempt": recovery.attempts,
+                "max_empty_stop_retries": policy.max_empty_stop_retries,
+                "model": self.provider_model(), "session_id": self.session_id(),
+            }),
+        );
         self.add_message(
             Role::User,
             vec![ContentBlock::Text {
@@ -206,7 +248,7 @@ impl Agent {
                 // Built from the shared prefix so the predicate that must exclude
                 // this channel cannot drift from the text that produces it.
                 text: format!(
-                    "{} Provide the final answer to the user's last request using the tool results above. Do not call more tools unless absolutely necessary.</system-reminder>",
+                    "{} Continue the user's task from the current state. Produce visible output or the next required tool call. Do not repeat completed work.</system-reminder>",
                     Self::EMPTY_POST_TOOL_CONTINUATION_PREFIX
                 ),
                 cache_control: None,

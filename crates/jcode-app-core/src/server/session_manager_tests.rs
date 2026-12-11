@@ -105,10 +105,37 @@ async fn startup_routing_is_applied_before_runtime_publication() -> Result<()> {
     let registry = crate::tool::Registry::new(provider.clone()).await;
     let runtime = Agent::new(provider.clone(), registry);
     let id = runtime.session_id().to_owned();
+    let previous_policy = std::env::var_os("JCODE_ROUTING_POLICY");
+    let mut policy: serde_json::Value =
+        serde_json::from_str(include_str!("best_fit_router_fixture.json"))?;
+    let route = provider
+        .model_routes()
+        .into_iter()
+        .find(|route| route.model == "policy-model")
+        .unwrap();
+    let mut metadata = policy["models"][0].clone();
+    metadata["provider"] = serde_json::json!(route.provider);
+    metadata["model"] = serde_json::json!(route.model);
+    policy["models"] = serde_json::json!([metadata]);
+    policy["phases"]["startup_phase"] = serde_json::json!("planning");
+    policy["phases"]["startup_effort_normalization"] =
+        serde_json::json!({"require_registry_approved": true});
+    policy["phases"]["local_preferences"] = serde_json::json!({
+        "unapproved_primary": "registry_primary", "unapproved_background": "clear",
+        "telemetry_event": "model_preferences_reconciled"
+    });
+    let policy_path = home._dir.path().join("routing-policy.json");
+    std::fs::write(&policy_path, serde_json::to_vec(&policy)?)?;
+    crate::env::set_var("JCODE_ROUTING_POLICY", &policy_path);
     let manager = SessionManager::new();
-    manager
+    let result = manager
         .register_new(id.clone(), Arc::new(Mutex::new(runtime)))
-        .await?;
+        .await;
+    match previous_policy {
+        Some(value) => crate::env::set_var("JCODE_ROUTING_POLICY", value),
+        None => crate::env::remove_var("JCODE_ROUTING_POLICY"),
+    }
+    result?;
     assert!(manager.read().await.contains_key(&id));
     assert_eq!(provider.model(), "policy-model");
     assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));

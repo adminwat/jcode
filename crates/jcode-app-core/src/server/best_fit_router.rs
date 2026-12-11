@@ -6,6 +6,20 @@ use jcode_provider_core::{ModelRoute, RouteBillingKind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::net::ToSocketAddrs;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct ModelCapabilityPolicy {
+    approved: bool,
+    deprecated: bool,
+    provider: String,
+    model: String,
+    purpose: String,
+    capabilities: Vec<String>,
+    task_profiles: Vec<String>,
+    supported_effort_levels: Vec<String>,
+    context_window: u64,
+}
+
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -82,6 +96,7 @@ pub(crate) struct SpawnClass {
 
 pub(crate) struct Policy {
     raw: Value,
+    models: HashMap<(String, String), ModelCapabilityPolicy>,
 }
 
 fn strs(v: &Value, ptr: &str) -> Vec<String> {
@@ -98,379 +113,8 @@ fn strs(v: &Value, ptr: &str) -> Vec<String> {
 /// [`jcode_base::routing_policy::policy_path`].
 pub(crate) use jcode_base::routing_policy::policy_path;
 
-impl Policy {
-    pub(crate) fn from_json(text: &str) -> Option<Self> {
-        let raw: Value = match serde_json::from_str(text) {
-            Ok(v) => v,
-            Err(e) => {
-                crate::logging::warn(&format!("routing-policy.json invalid: {e}"));
-                return None;
-            }
-        };
-        raw.get("tiers")?.as_object()?;
-        Some(Self { raw })
-    }
-
-    /// Re-read on each call: the file is small and edits must apply without a restart.
-    pub(crate) fn load() -> Option<Self> {
-        match std::fs::read_to_string(policy_path()?) {
-            Ok(text) => Self::from_json(&text).filter(|policy| {
-                policy
-                    .raw
-                    .pointer("/phases/startup_effort_normalization/require_registry_approved")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                    && policy.picker_startup_contract().is_ok()
-                    && policy.reconciliation_event().is_ok()
-            }),
-            Err(_) => None, // no policy file: routing stays on the existing defaults
-        }
-    }
-
-    pub(crate) fn reconciliation_event(&self) -> Result<&str, String> {
-        let policy = self
-            .raw
-            .pointer("/phases/local_preferences")
-            .ok_or("missing local preference policy")?;
-        if policy.get("unapproved_primary").and_then(Value::as_str) != Some("registry_primary")
-            || policy.get("unapproved_background").and_then(Value::as_str) != Some("clear")
-        {
-            return Err("invalid local preference policy".into());
-        }
-        policy
-            .get("telemetry_event")
-            .and_then(Value::as_str)
-            .filter(|event| !event.trim().is_empty() && !event.chars().any(char::is_control))
-            .ok_or_else(|| "missing or invalid reconciliation telemetry event".into())
-    }
-
-    pub(crate) fn picker_startup_contract(&self) -> Result<(&str, String), String> {
-        let phases = self.raw.get("phases").ok_or("missing routing phases")?;
-        let phase = phases
-            .get("startup_phase")
-            .and_then(Value::as_str)
-            .ok_or("missing startup phase")?;
-        let effort = self
-            .phase_effort(phase)
-            .ok_or("missing or invalid startup effort policy")?;
-        let tiers = self
-            .raw
-            .get("tiers")
-            .and_then(Value::as_object)
-            .ok_or("missing routing tiers")?;
-        let mut parents = tiers.iter().filter(|(_, tier)| {
-            tier.get("use_for")
-                .and_then(Value::as_array)
-                .is_some_and(|uses| uses.iter().any(|v| v.as_str() == Some("parent")))
-        });
-        let (tier, _) = parents.next().ok_or("missing parent routing tier")?;
-        if parents.next().is_some() {
-            return Err("ambiguous parent routing tiers".into());
-        }
-        Ok((tier.as_str(), effort))
-    }
-
-    fn class_has(&self, class: &str, key: &str, hay: &str) -> bool {
-        strs(&self.raw, &format!("/billing/classify/{class}/{key}"))
-            .iter()
-            .any(|needle| hay.contains(needle.as_str()))
-    }
-
-    pub(crate) fn classify(&self, route: &ModelRoute, approved: &HashSet<String>) -> Billing {
-        let api = route.api_method.to_lowercase();
-        let detail = route.detail.to_lowercase();
-        let kind = route.cheapness.as_ref().map(|c| match c.billing_kind {
-            RouteBillingKind::Metered => "metered",
-            RouteBillingKind::Subscription => "subscription",
-            RouteBillingKind::IncludedQuota => "included_quota",
-            RouteBillingKind::Unknown => "unknown",
-        });
-        let kind_is = |class: &str| {
-            kind.is_some_and(|k| {
-                strs(
-                    &self.raw,
-                    &format!("/billing/classify/{class}/billing_kind"),
-                )
-                .iter()
-                .any(|x| x == k)
-            })
-        };
-        if self.class_has("browser", "api_method_contains", &api) {
-            return Billing::Browser;
-        }
-        if self.class_has("oauth", "api_method_contains", &api) {
-            return Billing::Oauth;
-        }
-        if self.is_true_local(route) || self.class_has("local", "detail_contains", &detail) {
-            return Billing::Local;
-        }
-        if kind_is("subscription") {
-            return Billing::Subscription;
-        }
-        // An operator approval in provider config outranks the metered/unknown default.
-        if approved
-            .iter()
-            .any(|p| api.ends_with(&format!(":{p}")) || api == *p)
-        {
-            return Billing::MeteredApproved;
-        }
-        if kind_is("metered") {
-            return Billing::Metered;
-        }
-        Billing::Unknown
-    }
-
-    /// Loopback host in the route detail AND no remote/cloud/proxy marker anywhere.
-    pub(crate) fn is_true_local(&self, route: &ModelRoute) -> bool {
-        let detail = route.detail.to_lowercase();
-        let all = format!("{} {} {}", route.model, route.api_method, route.detail).to_lowercase();
-        strs(&self.raw, "/local_detection/loopback_hosts")
-            .iter()
-            .any(|h| detail.contains(&format!("//{h}")))
-            && !strs(&self.raw, "/local_detection/remote_markers")
-                .iter()
-                .any(|m| all.contains(m.as_str()))
-    }
-
-    fn num(&self, ptr: &str) -> Option<u64> {
-        self.raw.pointer(ptr).and_then(Value::as_u64)
-    }
-
-    /// Policy-bound picker freshness; absent bounds disable automatic refresh.
-    pub fn picker_refresh_ttl(&self) -> Option<Duration> {
-        self.num("/invariants/catalog/picker_refresh_ttl_s")
-            .filter(|s| *s > 0)
-            .map(Duration::from_secs)
-    }
-
-    /// Spawn prompt -> tier.
-    pub(crate) fn classify_spawn(&self, prompt: &str) -> &'static str {
-        self.classify_spawn_detail(prompt).tier
-    }
-
-    /// Spawn prompt -> tier plus telemetry facts. A read-only marker
-    /// ("do not edit", "read-only") wins, then a whole-word mutating marker,
-    /// else read-only by file count. Read-only never yields `code_execution`.
-    pub(crate) fn classify_spawn_detail(&self, prompt: &str) -> SpawnClass {
-        let p = prompt.to_lowercase();
-        let tier = |k: &str, d: &'static str| -> &'static str {
-            let want = self
-                .raw
-                .pointer(&format!("/swarm_classification/{k}"))
-                .and_then(Value::as_str);
-            ALL_TIERS
-                .into_iter()
-                .find(|t| Some(*t) == want)
-                .unwrap_or(d)
-        };
-        let re = match self
-            .raw
-            .pointer("/swarm_classification/file_token_regex")
-            .and_then(Value::as_str)
-            .map(regex::Regex::new)
-        {
-            Some(Ok(re)) => Some(re),
-            Some(Err(e)) => {
-                crate::logging::warn(&format!("routing-policy file_token_regex invalid: {e}"));
-                None
-            }
-            None => None,
-        };
-        let mut files: Vec<String> = match &re {
-            Some(re) => re.find_iter(&p).map(|m| m.as_str().to_string()).collect(),
-            None => Vec::new(),
-        };
-        files.sort();
-        files.dedup();
-        let mut ro = strs(&self.raw, "/swarm_classification/read_only_markers");
-        if ro.is_empty() {
-            ro = DEFAULT_READ_ONLY_MARKERS
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-        }
-        let read_only = ro.iter().find(|m| p.contains(m.as_str()));
-        let mutating = match read_only {
-            Some(_) => None,
-            None => strs(&self.raw, "/swarm_classification/mutating_markers")
-                .into_iter()
-                .find(|m| has_word(&p, m)),
-        };
-        if let Some(m) = mutating {
-            return SpawnClass {
-                tier: match tier("mutating_tier", CODE_TIER) {
-                    t if t == LOCAL_TIER => CODE_TIER,
-                    t => t,
-                },
-                mutating: true,
-                reason: format!("mutating_marker:{m}"),
-                files,
-            };
-        }
-        let small = self
-            .num("/swarm_classification/small_max_files")
-            .unwrap_or(3) as usize;
-        let why = read_only.map_or("no_mutating_marker".to_string(), |m| {
-            format!("read_only_marker:{m}")
-        });
-        let (t, reason) = if !files.is_empty() && files.len() <= small {
-            (
-                tier("small_read_only_tier", LOCAL_TIER),
-                format!("{why};files<={small}"),
-            )
-        } else {
-            (
-                tier("read_only_tier", SWARM_TIER),
-                format!("{why};files={}", files.len()),
-            )
-        };
-        SpawnClass {
-            tier: if t == CODE_TIER { SWARM_TIER } else { t },
-            mutating: false,
-            reason,
-            files,
-        }
-    }
-
-    /// Rough token estimate for payload-aware context escalation.
-    pub(crate) fn estimate_tokens(&self, text: &str) -> u64 {
-        let cpt = self
-            .num("/invariants/context_escalation/chars_per_token")
-            .unwrap_or(4)
-            .max(1);
-        text.len() as u64 / cpt
-    }
-
-    fn escalation(&self) -> f64 {
-        self.raw
-            .pointer("/invariants/context_escalation/multiplier")
-            .and_then(Value::as_f64)
-            .unwrap_or(1.5)
-    }
-
-    pub(crate) fn spill_to(&self, tier: &str) -> Option<&'static str> {
-        let want = self.tier(tier)?.get("spill_to")?.as_str()?;
-        ALL_TIERS.into_iter().find(|t| *t == want)
-    }
-
-    pub(crate) fn allowed(&self, b: Billing) -> bool {
-        let allow = strs(&self.raw, "/billing/allow");
-        allow.iter().any(|a| a == b.as_str())
-            || (b == Billing::MeteredApproved
-                && self
-                    .raw
-                    .pointer("/billing/allow_metered_when")
-                    .and_then(Value::as_str)
-                    == Some("metered_approved"))
-    }
-
-    fn tier(&self, tier: &str) -> Option<&Value> {
-        self.raw.pointer(&format!("/tiers/{tier}"))
-    }
-
-    pub(crate) fn context_window(&self, route: &ModelRoute) -> Option<u64> {
-        let pat = self
-            .raw
-            .pointer("/capability_parse/context_window_regex")?
-            .as_str()?;
-        let re = match regex::Regex::new(pat) {
-            Ok(re) => re,
-            Err(_) => return None,
-        };
-        let digits = re.captures(&route.detail)?.get(1)?.as_str();
-        // Regex group is all digits, so only overflow can fail; treat it as unknown.
-        match digits.parse::<u64>() {
-            Ok(n) => Some(n),
-            Err(e) => {
-                crate::logging::warn(&format!("route context window unparsable: {e}"));
-                None
-            }
-        }
-    }
-
-    fn supports_tools(&self, route: &ModelRoute) -> bool {
-        let d = route.detail.to_lowercase();
-        !strs(&self.raw, "/capability_parse/no_tools_contains")
-            .iter()
-            .any(|n| d.contains(n.as_str()))
-    }
-
-    /// Rank eligible routes for `tier`, best first. `probe` decides local warmth.
-    pub(crate) fn rank<'a>(
-        &self,
-        tier: &str,
-        routes: &'a [ModelRoute],
-        approved: &HashSet<String>,
-        payload_tokens: u64,
-        excluded: &HashSet<String>,
-        probe: &dyn Fn(&ModelRoute) -> bool,
-    ) -> Vec<(&'a ModelRoute, Billing)> {
-        let Some(t) = self.tier(tier) else {
-            return Vec::new();
-        };
-        let prefer = strs(t, "/prefer");
-        let need_tools = t
-            .get("supports_tools")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let min_ctx = t
-            .get("min_context_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        // Payload-aware escalation: window must be >= estimated tokens * multiplier.
-        let need_ctx = min_ctx.max((payload_tokens as f64 * self.escalation()).ceil() as u64);
-        let deep = t.get("rank").and_then(Value::as_str) == Some("highest_reasoning_then_context");
-        let mut out: Vec<_> = routes
-            .iter()
-            .filter(|r| r.available && !excluded.contains(&route_id(r)))
-            .filter(|r| {
-                self.raw
-                    .pointer("/phases/startup_effort_normalization/require_registry_approved")
-                    .and_then(Value::as_bool)
-                    != Some(true)
-                    || crate::auth::lifecycle::is_registry_flagship(r, routes)
-            })
-            .map(|r| (r, self.classify(r, approved)))
-            .filter(|(_, b)| self.allowed(*b) && prefer.iter().any(|p| p == b.as_str()))
-            .filter(|(r, _)| !need_tools || self.supports_tools(r))
-            // Unknown window passes only when no floor applies.
-            // Most live routes (oauth, local) advertise no window: they stay eligible and
-            // only routes with a known, too-small window are dropped.
-            .filter(|(r, _)| self.context_window(r).is_none_or(|c| c >= need_ctx))
-            // A local route is only eligible while its endpoint answers within 2s.
-            .filter(|(r, b)| *b != Billing::Local || probe(r))
-            .collect();
-        let pos = |b: Billing| {
-            prefer
-                .iter()
-                .position(|p| p == b.as_str())
-                .unwrap_or(usize::MAX)
-        };
-        let cost = |r: &ModelRoute| {
-            r.cheapness
-                .as_ref()
-                .and_then(|c| c.estimated_reference_cost_micros)
-                .unwrap_or(0)
-        };
-        out.sort_by(|(ra, ba), (rb, bb)| {
-            pos(*ba).cmp(&pos(*bb)).then_with(|| {
-                if deep {
-                    // Reasoning proxy: higher reference cost, then larger context.
-                    cost(rb)
-                        .cmp(&cost(ra))
-                        .then(self.context_window(rb).cmp(&self.context_window(ra)))
-                } else {
-                    cost(ra).cmp(&cost(rb))
-                }
-            })
-        });
-        out
-    }
-
-    pub(crate) fn step_down_on(&self) -> Vec<String> {
-        strs(&self.raw, "/stickiness/step_down_on")
-    }
-}
+#[path = "best_fit_router_policy.rs"]
+mod policy;
 
 pub(crate) fn route_id(r: &ModelRoute) -> String {
     format!("{}@{}", r.model, r.api_method)
@@ -582,7 +226,7 @@ pub(crate) fn pick(
         .entry(key)
         .or_insert_with(|| (String::new(), HashMap::new()));
     let excluded = live_exclusions(entry);
-    let ranked = policy.rank(tier, routes, &approved, 0, &excluded, probe);
+    let ranked = policy.rank(tier, routes, &approved, (0, &[]), &excluded, probe);
     if let Some((r, b)) = ranked.iter().find(|(r, _)| route_id(r) == entry.0) {
         return Some(((*r).clone(), *b, true));
     }
@@ -710,6 +354,10 @@ pub(crate) fn set_manual_pin(session_id: &str, spec: &str, route: &str) {
     });
 }
 
+pub(crate) fn clear_manual_pin(session_id: &str) {
+    with_state(|st| st.manual_pins.remove(session_id));
+}
+
 /// `(spec, route id, breaker cooldown_until)` of the session's manual pin.
 pub(crate) fn manual_pin(session_id: &str) -> Option<(String, String, Option<u64>)> {
     with_state(|st| {
@@ -721,6 +369,7 @@ pub(crate) fn manual_pin(session_id: &str) -> Option<(String, String, Option<u64
 }
 
 /// Open the pinned route's breaker so an explicit throttle can fall back.
+#[cfg(test)]
 pub(crate) fn throttle_pin(policy: &Policy, route: &str) -> Option<u64> {
     with_state(|st| match st.breakers.get(route) {
         Some(until) => *until,
@@ -1056,8 +705,10 @@ pub(crate) fn dispatch(
     let max_local = policy.max_local();
     let mut claimed = None;
     // A live manual pin beats tier classification for this session.
-    if let Some((_, pin, None)) = manual_pin(session_id)
-        && let Some(r) = routes.iter().find(|r| route_id(r) == pin)
+    if let Some((_, pin, _)) = manual_pin(session_id)
+        && let Some(r) = routes
+            .iter()
+            .find(|r| route_id(r) == pin && policy.registry_approved(r))
     {
         let billing = policy.classify(r, &approved);
         return Some(Dispatch {
@@ -1085,7 +736,14 @@ pub(crate) fn dispatch(
             {
                 excluded.extend(live_exclusions(entry));
             }
-            let ranked = policy.rank(tier, routes, &approved, payload_tokens, &excluded, probe);
+            let ranked = policy.rank(
+                tier,
+                routes,
+                &approved,
+                (payload_tokens, &[]),
+                &excluded,
+                probe,
+            );
             let pinned = match pins().lock() {
                 Ok(m) => m
                     .get(&(session_id.to_string(), tier.to_string()))
@@ -1146,6 +804,70 @@ pub(crate) fn dispatch(
         drop(prev);
     }
     out
+}
+
+pub(crate) fn empty_stop_failover(
+    routes: &[ModelRoute],
+    current_model: &str,
+    current_api_method: Option<&str>,
+    excluded: &HashSet<String>,
+) -> Option<ModelRoute> {
+    empty_stop_failover_with_policy(
+        &Policy::load()?,
+        routes,
+        current_model,
+        current_api_method,
+        excluded,
+    )
+}
+
+fn empty_stop_failover_with_policy(
+    policy: &Policy,
+    routes: &[ModelRoute],
+    current_model: &str,
+    current_api_method: Option<&str>,
+    excluded: &HashSet<String>,
+) -> Option<ModelRoute> {
+    let mut matching = routes.iter().filter(|r| {
+        r.model == current_model && current_api_method.is_none_or(|m| m == r.api_method)
+    });
+    let current = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    let metadata = policy
+        .models
+        .get(&(current.provider.clone(), current.model.clone()))?;
+    let failed_providers: HashSet<&str> = routes
+        .iter()
+        .filter(|r| excluded.contains(&route_id(r)))
+        .map(|r| r.provider.as_str())
+        .chain(std::iter::once(current.provider.as_str()))
+        .collect();
+    policy
+        .rank(
+            PARENT_TIER,
+            routes,
+            &approved_profiles(),
+            (0, &metadata.capabilities),
+            excluded,
+            &local_probe,
+        )
+        .into_iter()
+        .find(|(r, _)| {
+            !failed_providers.contains(r.provider.as_str())
+                && policy
+                    .models
+                    .get(&(r.provider.clone(), r.model.clone()))
+                    .is_some_and(|candidate| {
+                        candidate.context_window >= metadata.context_window
+                            && metadata
+                                .task_profiles
+                                .iter()
+                                .all(|profile| candidate.task_profiles.contains(profile))
+                    })
+        })
+        .map(|(r, _)| r.clone())
 }
 
 #[cfg(test)]

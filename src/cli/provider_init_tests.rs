@@ -12,6 +12,9 @@ use tempfile::TempDir;
 
 static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
+#[path = "provider_init_catalog_tests.rs"]
+mod catalog;
+
 fn lock_env() -> std::sync::MutexGuard<'static, ()> {
     let mutex = ENV_LOCK.get_or_init(|| Mutex::new(()));
     match mutex.lock() {

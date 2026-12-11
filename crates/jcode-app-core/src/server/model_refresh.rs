@@ -2,13 +2,28 @@
 
 use crate::bus::Bus;
 use crate::provider::Provider;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 /// Live policy bound on picker freshness; absent when the policy does not bound it.
 pub fn picker_refresh_ttl() -> Option<Duration> {
     super::turn_failover::best_fit_router::Policy::load()?.picker_refresh_ttl()
+}
+
+pub(super) fn gate_catalog(snapshot: &mut jcode_provider_core::ModelCatalogSnapshot) {
+    let policy = super::turn_failover::best_fit_router::Policy::load();
+    snapshot.model_routes.retain(|route| {
+        policy
+            .as_ref()
+            .is_some_and(|policy| policy.registry_approved(route))
+    });
+    snapshot.available_models.retain(|model| {
+        snapshot
+            .model_routes
+            .iter()
+            .any(|route| &route.model == model)
+    });
 }
 
 pub fn picker_startup_priority(
@@ -22,8 +37,8 @@ pub fn picker_startup_priority(
         tier,
         routes,
         &approved_profiles(),
-        0,
-        &Default::default(),
+        (0, &[]),
+        &HashSet::new(),
         &|_| true,
     );
     let ranked_routes = ranked
@@ -56,7 +71,7 @@ pub fn reconcile_startup_provider(
     let priority = picker_startup_priority(&routes).map_err(anyhow::Error::msg)?;
     let approved: Vec<_> = routes
         .iter()
-        .filter(|route| crate::auth::lifecycle::is_registry_flagship(route, &routes))
+        .filter(|route| policy.registry_approved(route))
         .collect();
     let matches = |route: &&crate::provider::ModelRoute, model: &str| {
         route.model == model || RouteSelection::from_model_route(route).routed_model_spec() == model

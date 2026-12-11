@@ -74,6 +74,9 @@ fn approved() -> HashSet<String> {
     ["paid".to_string()].into()
 }
 
+#[path = "best_fit_router_admission_tests.rs"]
+mod admission;
+
 #[test]
 fn blocks_unapproved_metered_and_browser() {
     let p = Policy::from_json(POLICY).unwrap();
@@ -91,7 +94,14 @@ fn blocks_unapproved_metered_and_browser() {
 fn deep_tier_prefers_oauth_highest_reasoning_with_tools() {
     let p = Policy::from_json(POLICY).unwrap();
     let r = routes();
-    let ranked = p.rank(PARENT_TIER, &r, &approved(), 0, &HashSet::new(), &|_| true);
+    let ranked = p.rank(
+        PARENT_TIER,
+        &r,
+        &approved(),
+        (0, &[]),
+        &HashSet::new(),
+        &|_| true,
+    );
     assert_eq!(ranked[0].0.model, "m-oauth-big");
     assert!(
         ranked
@@ -104,10 +114,24 @@ fn deep_tier_prefers_oauth_highest_reasoning_with_tools() {
 fn shard_tier_conserves_quota_and_local_needs_probe() {
     let p = Policy::from_json(POLICY).unwrap();
     let r = routes();
-    let warm = p.rank(SWARM_TIER, &r, &approved(), 0, &HashSet::new(), &|_| true);
+    let warm = p.rank(
+        SWARM_TIER,
+        &r,
+        &approved(),
+        (0, &[]),
+        &HashSet::new(),
+        &|_| true,
+    );
     assert_eq!(warm[0].0.model, "m-local");
     assert_eq!(warm[1].0.model, "m-approved");
-    let cold = p.rank(SWARM_TIER, &r, &approved(), 0, &HashSet::new(), &|_| false);
+    let cold = p.rank(
+        SWARM_TIER,
+        &r,
+        &approved(),
+        (0, &[]),
+        &HashSet::new(),
+        &|_| false,
+    );
     assert_eq!(cold[0].0.model, "m-approved");
 }
 
@@ -245,16 +269,21 @@ fn context_floor_and_payload_escalation() {
         ctx_route("small", "x-oauth@a", "context ~70000 tokens", 50),
         ctx_route("big", "x-oauth@a", "context ~200000 tokens", 10),
     ];
-    let code = p.rank(CODE_TIER, &r, &HashSet::new(), 0, &HashSet::new(), &|_| {
-        true
-    });
+    let code = p.rank(
+        CODE_TIER,
+        &r,
+        &HashSet::new(),
+        (0, &[]),
+        &HashSet::new(),
+        &|_| true,
+    );
     assert_eq!(code.len(), 2);
     assert_eq!(
         p.rank(
             PARENT_TIER,
             &r,
             &HashSet::new(),
-            0,
+            (0, &[]),
             &HashSet::new(),
             &|_| true
         )[0]
@@ -267,7 +296,7 @@ fn context_floor_and_payload_escalation() {
         CODE_TIER,
         &r,
         &HashSet::new(),
-        50_000,
+        (50_000, &[]),
         &HashSet::new(),
         &|_| true,
     );
@@ -356,9 +385,16 @@ fn metered_budget_steps_down_to_zero_marginal_cost() {
         let approved: HashSet<String> = ["paid".to_string()].into();
         // parallel_shard prefers metered_approved after local.
         assert_eq!(
-            p.rank(SWARM_TIER, &r, &approved, 0, &HashSet::new(), &|_| true)[0]
-                .0
-                .model,
+            p.rank(
+                SWARM_TIER,
+                &r,
+                &approved,
+                (0, &[]),
+                &HashSet::new(),
+                &|_| true
+            )[0]
+            .0
+            .model,
             "paid"
         );
         with_state(|s| s.metered_tokens.insert("s-bud".into(), u64::MAX / 2));
@@ -419,30 +455,8 @@ fn shared_state_lock_serializes_concurrent_writers() {
     });
 }
 
-#[test]
-fn live_shaped_routes_without_metadata_resolve_every_tier() {
-    // Live list_models rows: no cheapness, no advertised window.
-    let p = Policy::from_json(POLICY).unwrap();
-    let r = vec![
-        route("m-oauth", "code-assist-oauth", "", None, 0),
-        route("m-acct", "claude-oauth@acct", "account acct", None, 0),
-        route(
-            "m-loc",
-            "openai-compatible:l",
-            "http://localhost:11434/v1",
-            None,
-            0,
-        ),
-    ];
-    for tier in ALL_TIERS {
-        let ranked = p.rank(tier, &r, &HashSet::new(), 1_000, &HashSet::new(), &|_| true);
-        assert!(!ranked.is_empty(), "{tier} resolved nothing");
-    }
-    let cold = p.rank(SWARM_TIER, &r, &HashSet::new(), 0, &HashSet::new(), &|_| {
-        false
-    });
-    assert_eq!(cold[0].1, Billing::Oauth);
-}
+#[path = "best_fit_router_registry_tests.rs"]
+mod registry;
 
 #[test]
 fn local_probe_tries_every_resolved_address() {
@@ -555,7 +569,7 @@ fn manual_pin_survives_tier_reclassification_and_records_triggers() {
             last_trigger("s-tier"),
             Some(("manual_pin".into(), "a:small".into()))
         );
-        // Throttle: the breaker opens, the pin yields to ranking, the trigger is recorded.
+        // Transient throttling never changes the explicit user selection.
         let until = throttle_pin(&p, "small@x-oauth@a").unwrap();
         assert!(until >= now_s() + 119 && until <= now_s() + 121);
         let d = dispatch(
@@ -567,10 +581,9 @@ fn manual_pin_survives_tier_reclassification_and_records_triggers() {
             std::process::id(),
         )
         .unwrap();
-        assert_eq!(d.route.model, "big");
-        record_trigger("s-tier", "rate_limit_429", "a:big");
-        assert_eq!(last_trigger("s-tier").unwrap().0, "rate_limit_429");
-        // Cooldown expiry restores the pin on the next dispatch.
+        assert_eq!(d.route.model, "small");
+        assert_eq!(last_trigger("s-tier").unwrap().0, "manual_pin");
+        // Cooldown expiry also preserves the pin.
         with_state(|st| st.breakers.insert("small@x-oauth@a".into(), 1));
         let d = dispatch(
             &p,

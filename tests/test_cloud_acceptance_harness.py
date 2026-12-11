@@ -22,6 +22,18 @@ import fake_openai_server as provider
 
 
 class Reports(unittest.TestCase):
+    def test_windows_lifecycle_anchors_initial_and_restarted_children(self):
+        source = (SCRIPTS.parent / "tests/e2e/windows_lifecycle.rs").read_text()
+        self.assertIn('std::fs::write(home_dir.join("routing-policy.json"), policy.to_string())?', source)
+        self.assertIn('.env("JCODE_ROUTING_POLICY", home_dir.join("routing-policy.json"))', source)
+        self.assertRegex(source, r'\.env\(\s*"JCODE_ROUTING_POLICY",\s*self\.home_dir\.join\("routing-policy.json"\),?\s*\)')
+        self.assertIn('policy["models"] = serde_json::json!([model])', source)
+
+    def test_agent_handoff_anchors_both_policy_namespaces(self):
+        script = (SCRIPTS / "test_cloud_move_agent_e2e.sh").read_text()
+        self.assertIn('export JCODE_ROUTING_POLICY="$JCODE_HOME/routing-policy.json"', script)
+        self.assertIn('--setenv JCODE_ROUTING_POLICY /home/cloud/.jcode/routing-policy.json', script)
+
     def test_native_catalog_projects_registry_and_rejects_missing_primary(self):
         from cloud_acceptance_policy import native_catalog_model
         with patch("cloud_acceptance_policy.Path.read_text", return_value=
@@ -36,7 +48,8 @@ class Reports(unittest.TestCase):
         from cloud_acceptance_policy import native_model
         catalog = {"selected_model": "stale", "routes": [
             {"model": "retired", "available": False},
-            {"model": "admitted", "available": True, "api_method": "catalog-credential"},
+            {"model": "admitted", "provider": "catalog-provider", "available": True,
+             "api_method": "catalog-credential"},
         ]}
         with tempfile.TemporaryDirectory() as temp, patch("cloud_acceptance_policy.subprocess.run") as run:
             homes = [Path(temp) / side for side in ("local", "cloud")]
@@ -48,8 +61,19 @@ class Reports(unittest.TestCase):
             for home in homes:
                 self.assertEqual((home / "config.toml").read_text(),
                                  '[providers."catalog-credential"]\nmetered_approved = true\n')
+                rows = json.loads((home / "routing-policy.json").read_text())["models"]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual((rows[0]["provider"], rows[0]["model"]),
+                                 ("catalog-provider", "admitted"))
+                self.assertTrue(rows[0]["approved"])
+                self.assertFalse(rows[0]["deprecated"])
+                for field in ("purpose", "capabilities", "task_profiles",
+                              "supported_effort_levels", "context_window"):
+                    self.assertIn(field, rows[0])
             for routes in ([], [{"model": "retired", "available": False}],
-                           [{"model": "admitted", "available": True}]):
+                           [{"model": "admitted", "available": True}],
+                           [{"model": "admitted", "available": True,
+                             "api_method": "catalog-credential"}]):
                 catalog["routes"] = routes
                 run.return_value = subprocess.CompletedProcess([], 0, json.dumps(catalog))
                 with self.assertRaises(ValueError):

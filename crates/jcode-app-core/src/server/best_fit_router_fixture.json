@@ -1,5 +1,26 @@
 {
   "version": 2,
+  "models": [
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-metered","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-web","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-oauth-big","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-oauth-small","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-local","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-approved","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-notools","purpose":"test","capabilities":["text"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"small","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":70000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"big","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"a","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"b","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"loc","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":32000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"shard","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"paid","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"sub","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-oauth","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-acct","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m-loc","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000},
+    {"approved":true,"deprecated":false,"provider":"p","model":"m","purpose":"test","capabilities":["tools"],"task_profiles":["general"],"supported_effort_levels":[],"context_window":200000}
+  ],
   "_doc": "Best-fit model routing policy, read by jcode at swarm dispatch, list_models, manual pin and failover (crates/jcode-app-core/src/server/best_fit_router.rs). Provider-, model- and family-agnostic: routes are classified only from live list_models metadata (api_method, cheapness.billing_kind, detail). Tests: scripts/test-routing-policy.sh.",
   "billing": {
     "allow": [
@@ -121,7 +142,7 @@
       "timeout"
     ],
     "max_step_downs": 3,
-    "_doc": "pin=per_session_per_tier is the AUTO pin (selection_mode auto_tier): a tier reuses its route until a step_down_on reason. manual_pin (selection_mode manual_pin) is the operator's picker choice: it beats tier classification for every tier of that session and steps aside only while its route's breaker is open (an active 429/timeout with a non-expired cooldown_until); it is restored automatically at the next turn once cooldown_until has passed. A step-down exclusion lasts exclusion_ttl_s, never forever.",
+    "_doc": "pin=per_session_per_tier is the AUTO pin (selection_mode auto_tier): a tier reuses its route until a step_down_on reason. manual_pin (selection_mode manual_pin) is the operator's picker choice: it beats tier classification and transient breakers for every tier of that session until the user clears it or an unrecoverable provider failure requires capability-matched failover. A step-down exclusion lasts exclusion_ttl_s, never forever.",
     "exclusion_ttl_s": 600,
     "manual_pin": {
       "scope": "per_session",
@@ -131,8 +152,8 @@
         "parallel_shard",
         "lightweight_local"
       ],
-      "fallback_only_when": "breaker_open",
-      "restore_on_cooldown_expiry": true,
+      "fallback_only_when": "unrecoverable_provider_failure",
+      "restore_on_cooldown_expiry": false,
       "triggers": [
         "manual_pin",
         "tier_route",
@@ -275,6 +296,9 @@
     }
   },
   "invariants": {
+    "dynamic_model_registry": {
+      "require_registry_approved": true
+    },
     "precedence": [
       "explicit_call_arg",
       "env_override",

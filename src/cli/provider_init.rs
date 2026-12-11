@@ -1456,75 +1456,21 @@ pub async fn login_and_bootstrap_provider(
     Ok(runtime)
 }
 
-pub async fn init_provider(
-    choice: &ProviderChoice,
-    model: Option<&str>,
-) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_options(choice, model, true, true, false).await
-}
+#[path = "provider_init_admission.rs"]
+mod admission;
+use admission::ModelAdmission;
+pub use admission::{
+    init_provider, init_provider_for_catalog, init_provider_for_run, init_provider_for_serve,
+    init_provider_for_validation, init_provider_quiet,
+};
 
-/// Provider init for one-shot `jcode run`. Unlike interactive startup, a
-/// requested model that cannot be applied is an error: silently answering
-/// with a different model is worse than failing for a scripted run.
-pub async fn init_provider_for_run(
-    choice: &ProviderChoice,
-    model: Option<&str>,
-    allow_login_bootstrap: bool,
-) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_model_policy(choice, model, false, allow_login_bootstrap, false, true).await
-}
-
-/// A daemon must expose account and sign-in APIs before credentials exist.
-/// Only auto-detection defers authentication; explicit provider errors remain fatal.
-pub async fn init_provider_for_serve(
-    choice: &ProviderChoice,
-    model: Option<&str>,
-) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_options(choice, model, true, false, true).await
-}
-
-pub async fn init_provider_quiet(
-    choice: &ProviderChoice,
-    model: Option<&str>,
-) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_options(choice, model, false, true, false).await
-}
-
-pub async fn init_provider_for_validation(
-    choice: &ProviderChoice,
-    model: Option<&str>,
-) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_options(choice, model, false, false, false).await
-}
-
-#[allow(deprecated)]
-async fn init_provider_with_options(
-    choice: &ProviderChoice,
-    model: Option<&str>,
-    show_init_messages: bool,
-    allow_login_bootstrap: bool,
-    allow_deferred_auth: bool,
-) -> Result<Arc<dyn provider::Provider>> {
-    init_provider_with_model_policy(
-        choice,
-        model,
-        show_init_messages,
-        allow_login_bootstrap,
-        allow_deferred_auth,
-        false,
-    )
-    .await
-}
-
-/// `strict_model`: a requested model that cannot be applied is an error
-/// instead of a warning.
 async fn init_provider_with_model_policy(
     choice: &ProviderChoice,
     model: Option<&str>,
     show_init_messages: bool,
     allow_login_bootstrap: bool,
     allow_deferred_auth: bool,
-    strict_model: bool,
+    admission: ModelAdmission,
 ) -> Result<Arc<dyn provider::Provider>> {
     // Provider construction resolves concrete runtimes through the base
     // crate's external-runtime registry (composition-root pattern). The
@@ -1897,6 +1843,10 @@ async fn init_provider_with_model_policy(
         })?;
     }
 
+    if admission == ModelAdmission::Catalog {
+        return Ok(provider);
+    }
+
     if crate::routing_policy::policy_path().is_none()
         && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
         && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
@@ -1916,7 +1866,7 @@ async fn init_provider_with_model_policy(
         crate::server::reconcile_startup_provider(provider.as_ref(), model)?;
     } else if let Some(model_name) = model {
         if let Err(e) = provider.set_model(model_name) {
-            if strict_model {
+            if admission == ModelAdmission::Strict {
                 anyhow::bail!("Failed to select model '{model_name}': {e}");
             }
             init_notice(&format!(

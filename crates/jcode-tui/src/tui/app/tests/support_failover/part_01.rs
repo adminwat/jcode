@@ -535,6 +535,8 @@ fn with_local_picker_policy_home<T>(f: impl FnOnce() -> T) -> T {
         std::fs::write(
             &path,
             serde_json::json!({
+                "models": [],
+                "invariants": {"dynamic_model_registry": {"require_registry_approved": true}},
                 "tiers": {"test_parent": {"use_for": ["parent"]}},
                 "phases": {
                     "startup_phase": "planning", "classify": {"planning": {"effort": "high"}},

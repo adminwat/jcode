@@ -6,12 +6,10 @@
 //!
 //! Resolution order, first hit wins:
 //!   1. `JCODE_ROUTING_POLICY` -- explicit path, or `off` to disable routing entirely.
-//!   2. The config directory beside the live config file, so a runtime can carry its own policy.
-//!   3. Upward from the current directory: any ancestor holding the policy file (covers every
-//!      worktree and checkout location without naming one).
-//!   4. Each configured control-plane search root, discovered from `JCODE_CONTROL_PLANE_DIRS`
-//!      (colon-separated) when set, else every immediate child of the home workspace parents that
-//!      contains the file. No repository name appears here: the file's own presence identifies it.
+//!   2. Configured global control-plane roots (`JCODE_CONTROL_PLANE_DIRS`, colon-separated).
+//!   3. The machine-global policy projection, independent of session `JCODE_HOME`.
+//!   4. Immediate children of the configured home workspace parents containing the file.
+//!      No repository name appears here: the file's own presence identifies it.
 //!
 //! Until 2026-11-30 the router used one hardcoded `<home>/code/<repo>/...` path, so a
 //! control-plane checkout anywhere else silently fell back to built-in defaults.
@@ -29,19 +27,6 @@ fn first_existing(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathB
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn policy_from_ancestors() -> Option<PathBuf> {
-    let cwd = match std::env::current_dir() {
-        Ok(cwd) => cwd,
-        Err(e) => {
-            crate::logging::warn(&format!("routing-policy: no current dir to search: {e}"));
-            return None;
-        }
-    };
-    cwd.ancestors()
-        .map(|dir| dir.join(policy_file_name()))
-        .find(|p| p.is_file())
-}
-
 fn policy_from_search_roots() -> Option<PathBuf> {
     let name = policy_file_name();
     if let Ok(dirs) = std::env::var("JCODE_CONTROL_PLANE_DIRS")
@@ -50,7 +35,7 @@ fn policy_from_search_roots() -> Option<PathBuf> {
         return first_existing(
             dirs.split(':')
                 .filter(|d| !d.trim().is_empty())
-                .map(|d| std::path::Path::new(d).join(name)),
+                .filter_map(|d| dirs::home_dir().map(|home| home.join(d.trim()).join(name))),
         );
     }
     // No roots configured: scan the immediate children of the home workspace parents. The parents
@@ -88,17 +73,40 @@ fn policy_from_search_roots() -> Option<PathBuf> {
 
 /// Path of the active routing policy, or `None` when routing is off or no policy exists.
 pub fn policy_path() -> Option<PathBuf> {
+    let canonical = resolve_policy_path();
+    if let (Some(path), Ok(cwd)) = (&canonical, std::env::current_dir()) {
+        let local = cwd.join(policy_file_name());
+        if local.is_file() && local != *path {
+            telemetry(
+                "routing-policy",
+                serde_json::json!({
+                    "event": "canonical_precedence_resolved",
+                    "action": "canonical_invariant_wins",
+                    "canonical_policy": path,
+                    "ignored_cwd_policy": local,
+                }),
+            );
+        }
+    }
+    canonical
+}
+
+fn resolve_policy_path() -> Option<PathBuf> {
     match std::env::var("JCODE_ROUTING_POLICY") {
         Ok(p) if p == "off" => return None,
-        Ok(p) if !p.is_empty() => return Some(p.into()),
+        Ok(p) if !p.trim().is_empty() => return dirs::home_dir().map(|home| home.join(p.trim())),
         _ => {}
     }
-    if let Ok(dir) = crate::storage::jcode_dir()
-        && let Some(found) = first_existing([dir.join(policy_file_name())])
+    if std::env::var("JCODE_CONTROL_PLANE_DIRS").is_ok_and(|roots| !roots.trim().is_empty()) {
+        return policy_from_search_roots();
+    }
+    // Session storage overrides must never replace the machine's canonical policy projection.
+    if let Some(found) = dirs::home_dir()
+        .and_then(|home| first_existing([home.join(".jcode").join(policy_file_name())]))
     {
         return Some(found);
     }
-    policy_from_ancestors().or_else(policy_from_search_roots)
+    policy_from_search_roots()
 }
 
 /// Parsed policy document, re-read on each call: the file is small and edits must apply
@@ -346,6 +354,32 @@ impl CompactionPolicy {
     /// Working trigger for a transport class; `persistent` or `stateless`.
     pub fn working_trigger(&self, transport_class: &str) -> Option<f32> {
         self.working_trigger_ratio.get(transport_class).copied()
+    }
+}
+
+/// Empty final responses use the registry budget, never a compiled retry count.
+#[derive(Debug, Clone, Copy)]
+pub struct EmptyStopPolicy {
+    pub max_empty_stop_retries: u32,
+}
+
+impl EmptyStopPolicy {
+    pub fn from_policy(policy: &Value) -> Result<Self, String> {
+        let retries = policy
+            .pointer("/invariants/empty_stop/max_empty_stop_retries")
+            .and_then(Value::as_u64)
+            .filter(|value| *value <= u64::from(u32::MAX))
+            .map(|value| value as u32)
+            .ok_or(
+                "invariants.empty_stop.max_empty_stop_retries must be an unsigned 32-bit integer",
+            )?;
+        Ok(Self {
+            max_empty_stop_retries: retries,
+        })
+    }
+
+    pub fn load() -> Result<Self, String> {
+        Self::from_policy(&load_raw().ok_or("routing-policy.json not found or invalid")?)
     }
 }
 

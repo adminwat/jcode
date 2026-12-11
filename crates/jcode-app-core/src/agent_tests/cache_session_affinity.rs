@@ -45,7 +45,13 @@ impl Provider for SessionAffinityProvider {
 #[tokio::test]
 async fn cache_session_affinity_binds_new_and_restored_agents_before_prewarm() {
     let provider = Arc::new(SessionAffinityProvider::default());
-    let agent = Agent::new(provider.clone(), Registry::empty());
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    agent.session.startup_context = Some(crate::session::StoredStartupContext {
+        session_id: agent.session.id.clone(),
+        cwd: agent.session.working_dir.clone(),
+        commands: crate::hooks::hook_commands("startup_context"),
+        context: String::new(),
+    });
     let session_id = agent.session.id.clone();
     assert_eq!(
         provider.session.lock().unwrap().as_deref(),
