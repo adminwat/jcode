@@ -368,7 +368,8 @@ impl EmptyStopPolicy {
         let retries = policy
             .pointer("/invariants/empty_stop/max_empty_stop_retries")
             .and_then(Value::as_u64)
-            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value <= u64::from(u32::MAX))
+            .map(|value| value as u32)
             .ok_or(
                 "invariants.empty_stop.max_empty_stop_retries must be an unsigned 32-bit integer",
             )?;

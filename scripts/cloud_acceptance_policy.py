@@ -52,10 +52,20 @@ def native_model(binary, env, destination_homes=()):
     profile = route.get("api_method")
     if not isinstance(profile, str) or not profile.strip():
         raise ValueError("native provider catalog returned no credential profile")
+    provider = route.get("provider")
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("native provider catalog returned no provider identity")
     # Billing admission compares the exact catalog API identity, not provider name.
     config = f'[providers.{json.dumps(profile)}]\nmetered_approved = true\n'
     for home in (env["JCODE_HOME"], *destination_homes):
-        (Path(home) / "config.toml").write_text(config)
+        home = Path(home)
+        policy = provision(home)
+        # Only this isolated fake-provider fixture grants test admission.
+        template = next(row for row in policy["models"]
+                        if row["approved"] and not row["deprecated"])
+        policy["models"] = [dict(template, provider=provider, model=model)]
+        (home / "routing-policy.json").write_text(json.dumps(policy))
+        (home / "config.toml").write_text(config)
     return model
 
 

@@ -37,8 +37,7 @@ pub fn picker_startup_priority(
         tier,
         routes,
         &approved_profiles(),
-        0,
-        &Vec::new(),
+        (0, &[]),
         &HashSet::new(),
         &|_| true,
     );

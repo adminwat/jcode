@@ -36,7 +36,8 @@ class Reports(unittest.TestCase):
         from cloud_acceptance_policy import native_model
         catalog = {"selected_model": "stale", "routes": [
             {"model": "retired", "available": False},
-            {"model": "admitted", "available": True, "api_method": "catalog-credential"},
+            {"model": "admitted", "provider": "catalog-provider", "available": True,
+             "api_method": "catalog-credential"},
         ]}
         with tempfile.TemporaryDirectory() as temp, patch("cloud_acceptance_policy.subprocess.run") as run:
             homes = [Path(temp) / side for side in ("local", "cloud")]
@@ -48,8 +49,19 @@ class Reports(unittest.TestCase):
             for home in homes:
                 self.assertEqual((home / "config.toml").read_text(),
                                  '[providers."catalog-credential"]\nmetered_approved = true\n')
+                rows = json.loads((home / "routing-policy.json").read_text())["models"]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual((rows[0]["provider"], rows[0]["model"]),
+                                 ("catalog-provider", "admitted"))
+                self.assertTrue(rows[0]["approved"])
+                self.assertFalse(rows[0]["deprecated"])
+                for field in ("purpose", "capabilities", "task_profiles",
+                              "supported_effort_levels", "context_window"):
+                    self.assertIn(field, rows[0])
             for routes in ([], [{"model": "retired", "available": False}],
-                           [{"model": "admitted", "available": True}]):
+                           [{"model": "admitted", "available": True}],
+                           [{"model": "admitted", "available": True,
+                             "api_method": "catalog-credential"}]):
                 catalog["routes"] = routes
                 run.return_value = subprocess.CompletedProcess([], 0, json.dumps(catalog))
                 with self.assertRaises(ValueError):

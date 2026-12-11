@@ -18,14 +18,22 @@ struct RetentionReadinessProvider {
     transcripts: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
 }
 
-struct RetentionHomeRestore(Option<std::ffi::OsString>);
+struct RetentionHomeRestore {
+    home: Option<std::ffi::OsString>,
+    policy: Option<std::ffi::OsString>,
+}
 
 impl Drop for RetentionHomeRestore {
     fn drop(&mut self) {
-        if let Some(previous) = self.0.take() {
-            crate::env::set_var("JCODE_HOME", previous);
-        } else {
-            crate::env::remove_var("JCODE_HOME");
+        for (key, previous) in [
+            ("JCODE_HOME", self.home.take()),
+            ("JCODE_ROUTING_POLICY", self.policy.take()),
+        ] {
+            if let Some(previous) = previous {
+                crate::env::set_var(key, previous);
+            } else {
+                crate::env::remove_var(key);
+            }
         }
     }
 }
@@ -283,9 +291,12 @@ async fn retention_readiness_scorecard() {
         include_str!("../../../../tests/fixtures/directive-policy.json"),
     )
     .expect("provision required directive policy in isolated home");
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let _home_restore = RetentionHomeRestore {
+        home: std::env::var_os("JCODE_HOME"),
+        policy: std::env::var_os("JCODE_ROUTING_POLICY"),
+    };
     crate::env::set_var("JCODE_HOME", temp.path());
-    let _home_restore = RetentionHomeRestore(previous_home);
+    crate::env::set_var("JCODE_ROUTING_POLICY", temp.path().join("routing-policy.json"));
 
     let provider_fixture = RetentionReadinessProvider::new();
     let provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(provider_fixture.clone());

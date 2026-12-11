@@ -148,5 +148,5 @@ fn automatic_rank_excludes_legacy_registry_candidates() {
     });
     let policy = Policy::from_json(&raw.to_string()).unwrap();
     let legacy = vec![route("retired-catalog-entry", "gemini", "", Some(RouteBillingKind::Subscription), 0)];
-    assert!(policy.rank(PARENT_TIER, &legacy, &approved(), 0, &vec![], &HashSet::new(), &|_| true).is_empty());
+    assert!(policy.rank(PARENT_TIER, &legacy, &approved(), (0, &[]), &HashSet::new(), &|_| true).is_empty());
 }

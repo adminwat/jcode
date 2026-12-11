@@ -127,11 +127,9 @@ impl Agent {
             "startup routing effort is incompatible with target capabilities"
         );
 
-        if !model_pinned {
-            if model != self.provider.model() {
-                self.set_model_from_startup_routing(&model)?;
-                logging::info(&format!("startup routing: model -> {model}"));
-            }
+        if !model_pinned && model != self.provider.model() {
+            self.set_model_from_startup_routing(&model)?;
+            logging::info(&format!("startup routing: model -> {model}"));
         }
 
         if let Some(effort) = effort {

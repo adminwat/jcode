@@ -1340,7 +1340,6 @@ impl Agent {
             if !tool_calls.is_empty() {
                 empty_post_tool_continuations.attempts = 0;
             }
-
             if tool_calls.is_empty() && !generated_image_contexts.is_empty() {
                 for blocks in generated_image_contexts.drain(..) {
                     self.add_message(Role::User, blocks);
@@ -1352,10 +1351,7 @@ impl Agent {
                 continue;
             }
 
-            // If no tool calls, check for soft interrupt or exit
-            // NOTE: We only inject here (Point B) when there are no tools.
-            // Injecting before tool_results would break the API requirement that
-            // tool_use must be immediately followed by tool_result.
+            // Inject interrupts only without tools to preserve tool_use/tool_result adjacency.
             if tool_calls.is_empty() {
                 if saw_message_end
                     && !self.is_graceful_shutdown()
