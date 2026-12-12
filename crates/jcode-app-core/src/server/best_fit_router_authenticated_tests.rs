@@ -208,7 +208,12 @@ fn api_key_route_method_variants_match_authenticated_accounts() {
         cheapness: None,
         usage: None,
     };
-    assert!(policy.authenticated_headroom(&route_openai).is_some());
-    assert!(policy.authenticated_headroom(&route_anthropic).is_some());
+    assert_eq!(policy.authenticated_headroom(&route_openai), Some(0.5));
+    assert_eq!(policy.authenticated_headroom(&route_anthropic), Some(0.7));
+    let mut labelled = route_openai.clone();
+    labelled.api_method.push_str("@missing-account");
+    assert_eq!(policy.authenticated_headroom(&labelled), None);
+    policy.authenticated_accounts[0].active = false;
+    assert_eq!(policy.authenticated_headroom(&route_openai), None);
 }
 

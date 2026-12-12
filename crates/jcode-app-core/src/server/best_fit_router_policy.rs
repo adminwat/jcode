@@ -120,33 +120,21 @@ impl Policy {
                         else {
                             continue;
                         };
-                        let methods: &[&str] = match method {
-                            "openai-api" => &["openai-api", "openai-api-key"],
-                            "anthropic-api" => &["anthropic-api", "anthropic-api-key"],
-                            _ => &[],
-                        };
-                        let all_methods: Vec<&str> = if methods.is_empty() {
-                            vec![method]
-                        } else {
-                            methods.to_vec()
-                        };
-                        for m in all_methods {
-                            if policy
-                                .authenticated_accounts
-                                .iter()
-                                .any(|account| account.method == m)
-                            {
-                                continue;
-                            }
-                            policy.authenticated_accounts.push(AuthenticatedAccount {
-                                method: m.to_string(),
-                                label: String::new(),
-                                active: true,
-                                #[cfg(test)]
-                                plan: String::new(),
-                                headroom: None,
-                            });
+                        if policy
+                            .authenticated_accounts
+                            .iter()
+                            .any(|account| account.method == method)
+                        {
+                            continue;
                         }
+                        policy.authenticated_accounts.push(AuthenticatedAccount {
+                            method: method.to_string(),
+                            label: String::new(),
+                            active: true,
+                            #[cfg(test)]
+                            plan: String::new(),
+                            headroom: None,
+                        });
                     }
                     policy
                 }),
@@ -505,19 +493,6 @@ impl Policy {
             == Some(true)
     }
 
-fn route_method_matches(route_method: &str, account_method: &str) -> bool {
-    if route_method == account_method {
-        return true;
-    }
-    matches!(
-        (route_method, account_method),
-        ("openai-api-key", "openai-api")
-            | ("openai-api", "openai-api-key")
-            | ("anthropic-api-key", "anthropic-api")
-            | ("anthropic-api", "anthropic-api-key")
-    )
-}
-
     pub(crate) fn authenticated_headroom(&self, route: &ModelRoute) -> Option<f64> {
         let (base, label) = route
             .api_method
@@ -529,7 +504,8 @@ fn route_method_matches(route_method: &str, account_method: &str) -> bool {
             .authenticated_accounts
             .iter()
             .filter(|account| {
-                Self::route_method_matches(base, &account.method)
+                jcode_provider_core::ModelRouteApiMethod::parse(base)
+                    == jcode_provider_core::ModelRouteApiMethod::parse(&account.method)
                     && label.map_or(account.active, |label| label == account.label)
             })
             .collect();
