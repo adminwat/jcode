@@ -297,7 +297,13 @@
   },
   "invariants": {
     "dynamic_model_registry": {
-      "require_registry_approved": true
+      "require_registry_approved": true,
+      "require_authenticated": false,
+      "ranking_weights": {
+        "quota_headroom": 1.0,
+        "context_window": 0.0,
+        "reference_cost": 0.0
+      }
     },
     "precedence": [
       "explicit_call_arg",

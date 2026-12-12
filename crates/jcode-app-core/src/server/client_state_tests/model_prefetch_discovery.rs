@@ -83,6 +83,8 @@ fn model_prefetch_discovers_new_models_despite_static_fallback_names() {
         "unapproved_primary": "registry_primary", "unapproved_background": "clear",
         "telemetry_event": "model_preferences_reconciled"
     });
+    policy["invariants"]["dynamic_model_registry"]["require_authenticated"] =
+        serde_json::json!(false);
     std::fs::write(&path, policy.to_string()).unwrap();
     crate::env::set_var("JCODE_ROUTING_POLICY", &path);
     assert!(crate::server::turn_failover::best_fit_router::Policy::load().is_some());

@@ -170,3 +170,45 @@ async fn routing_refresh_and_plan_label_sanitization() {
     }
 }
 
+#[test]
+fn api_key_route_method_variants_match_authenticated_accounts() {
+    let mut policy = Policy::from_json(POLICY).unwrap();
+    policy.raw["invariants"]["dynamic_model_registry"]["require_authenticated"] = Value::Bool(true);
+    policy.authenticated_accounts = vec![
+        AuthenticatedAccount {
+            method: "openai-api".into(),
+            label: String::new(),
+            active: true,
+            plan: "api-key".into(),
+            headroom: Some(0.5),
+        },
+        AuthenticatedAccount {
+            method: "anthropic-api-key".into(),
+            label: String::new(),
+            active: true,
+            plan: "api-key".into(),
+            headroom: Some(0.7),
+        },
+    ];
+    let route_openai = ModelRoute {
+        model: "m-oauth-big".into(),
+        provider: "OpenAI".into(),
+        api_method: "openai-api-key".into(),
+        available: true,
+        detail: String::new(),
+        cheapness: None,
+        usage: None,
+    };
+    let route_anthropic = ModelRoute {
+        model: "big".into(),
+        provider: "Anthropic".into(),
+        api_method: "anthropic-api".into(),
+        available: true,
+        detail: String::new(),
+        cheapness: None,
+        usage: None,
+    };
+    assert!(policy.authenticated_headroom(&route_openai).is_some());
+    assert!(policy.authenticated_headroom(&route_anthropic).is_some());
+}
+
