@@ -38,5 +38,15 @@ class PaidSmoke(unittest.TestCase):
         self.assertEqual(self.run_smoke("", "rate limited", 7).returncode, 7)
 
 
+    def test_routing_policy_has_ranking_weights(self):
+        import json
+        policy_path = Path.home() / ".jcode/routing-policy.json"
+        if not policy_path.exists():
+            return
+        policy = json.loads(policy_path.read_text())
+        weights = policy.get("invariants", {}).get("dynamic_model_registry", {}).get("ranking_weights", {})
+        self.assertIn("quota_headroom", weights)
+        self.assertIn("context_window", weights)
+
 if __name__ == "__main__":
     unittest.main()
