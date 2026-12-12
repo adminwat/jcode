@@ -23,6 +23,7 @@ def provision(home):
     policy = json.loads((ROOT / "crates/jcode-app-core/src/server/best_fit_router_fixture.json").read_text())
     directive = json.loads((ROOT / "tests/fixtures/directive-policy.json").read_text())
     policy.setdefault("invariants", {}).update(directive["invariants"])
+    policy["invariants"]["dynamic_model_registry"]["require_authenticated"] = True
     policy["phases"].update({
         "startup_phase": "planning",
         "startup_effort_normalization": {"require_registry_approved": True},

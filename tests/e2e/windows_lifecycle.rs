@@ -43,6 +43,8 @@ impl SpawnedWindowsServer {
         let directive: serde_json::Value =
             serde_json::from_str(include_str!("../fixtures/directive-policy.json"))?;
         policy["invariants"]["directive"] = directive["invariants"]["directive"].clone();
+        policy["invariants"]["dynamic_model_registry"]["require_authenticated"] =
+            serde_json::json!(true);
         let mut model = policy["models"][0].clone();
         model["provider"] = serde_json::json!("OpenAI-compatible");
         model["model"] = serde_json::json!("windows-e2e-model");

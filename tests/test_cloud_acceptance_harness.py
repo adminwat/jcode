@@ -87,6 +87,7 @@ class Reports(unittest.TestCase):
             for side in ("local", "cloud"):
                 home = fixture.root / f"{side}-home"
                 policy = json.loads((home / "routing-policy.json").read_text())
+                self.assertTrue(policy["invariants"]["dynamic_model_registry"]["require_authenticated"])
                 self.assertTrue(policy["invariants"]["directive"]["reject_summary_mode_change"])
                 self.assertTrue(policy["phases"]["startup_effort_normalization"]["require_registry_approved"])
                 self.assertEqual(policy["phases"]["local_preferences"]["unapproved_primary"], "registry_primary")
