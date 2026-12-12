@@ -107,7 +107,7 @@ impl Policy {
     // with the coordinator's own pin left unset and silently defaulting. These read the policy's
     // `phases` block so the lifecycle phase decides depth and a low rolling quota lowers it.
 
-    fn effort_ladder(&self) -> Vec<String> {
+    pub(crate) fn effort_ladder(&self) -> Vec<String> {
         strs(&self.raw, "/phases/effort_order")
     }
 

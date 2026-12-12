@@ -494,6 +494,56 @@ impl Policy {
                 .is_some_and(|metadata| metadata.approved && !metadata.deprecated)
     }
 
+    pub(crate) fn startup_effort_levels(&self, mut supported: Vec<String>) -> Option<Vec<String>> {
+        let had_tiers = !supported.is_empty();
+        let ladder = self.effort_ladder();
+        supported.retain(|effort| ladder.contains(effort));
+        (!had_tiers || !supported.is_empty()).then_some(supported)
+    }
+
+    // Outer None rejects the route. Inner None means the target has no effort tiers.
+    pub(crate) fn failover_effort(
+        &self,
+        route: &ModelRoute,
+        runtime: Option<&dyn crate::provider::Provider>,
+        current: Option<&str>,
+    ) -> Option<Option<String>> {
+        if !self.registry_approved(route) || route.api_method.trim().is_empty() {
+            return None;
+        }
+        let registered = &self
+            .models
+            .get(&(route.provider.clone(), route.model.clone()))?
+            .supported_effort_levels;
+        let supported = match runtime {
+            Some(provider) => match route.supported_effort_levels(provider) {
+                Ok(levels) => levels,
+                Err(error) => {
+                    crate::logging::debug(&format!("Failover route effort unavailable: {error}"));
+                    return None;
+                }
+            },
+            None => registered.clone(),
+        };
+        if supported.is_empty() && registered.is_empty() {
+            return Some(None);
+        }
+        let ladder = self.effort_ladder();
+        let rank = |effort: &str| ladder.iter().position(|item| item == effort);
+        let ceiling = rank(self.raw.pointer("/phases/max_effort")?.as_str()?)?;
+        let desired = current.and_then(rank).or_else(|| {
+            self.phase_effort(&self.classify_phase(""))
+                .as_deref()
+                .and_then(rank)
+        })?;
+        ladder[..=desired.min(ceiling)]
+            .iter()
+            .rev()
+            .find(|effort| supported.contains(effort) && registered.contains(effort))
+            .cloned()
+            .map(Some)
+    }
+
     pub(crate) fn requires_authenticated(&self) -> bool {
         self.raw
             .pointer("/invariants/dynamic_model_registry/require_authenticated")

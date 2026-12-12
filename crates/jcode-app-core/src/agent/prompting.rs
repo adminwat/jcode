@@ -84,17 +84,35 @@ impl Agent {
         // its limit; the hook then simply routes nothing.
         if self.startup_context_source == "create" {
             let catalog = self.provider.model_routes();
+            let policy = crate::server::turn_failover::best_fit_router::Policy::load();
             let routes = catalog
                 .iter()
-                .map(|route| {
-                    let mut value = route.with_effort_capabilities(self.provider.as_ref())?;
-                    value["registry_approved"] = serde_json::json!(
-                        crate::server::turn_failover::best_fit_router::Policy::load()
-                            .is_some_and(|policy| policy.registry_approved(route))
-                    );
-                    Ok(value)
+                .filter_map(|route| {
+                    let policy = policy.as_ref().filter(|p| p.registry_approved(route))?;
+                    let supported = match route.supported_effort_levels(self.provider.as_ref()) {
+                        Ok(levels) => levels,
+                        Err(error) => {
+                            crate::logging::debug(&format!(
+                                "Startup route effort unavailable: {error}"
+                            ));
+                            return None;
+                        }
+                    };
+                    let supported = policy.startup_effort_levels(supported)?;
+                    let mut value = match serde_json::to_value(route) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            crate::logging::warn(&format!(
+                                "Could not encode startup route: {error}"
+                            ));
+                            return None;
+                        }
+                    };
+                    value["supported_effort_levels"] = serde_json::json!(supported);
+                    value["registry_approved"] = serde_json::json!(true);
+                    Some(value)
                 })
-                .collect::<anyhow::Result<Vec<_>>>()?;
+                .collect::<Vec<_>>();
             event = event.field("MODEL_ROUTES", serde_json::to_string(&routes)?);
         }
         event.cwd = self.session.working_dir.clone();

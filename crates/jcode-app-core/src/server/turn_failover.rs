@@ -30,9 +30,29 @@ fn error_wants_failover(error: &str) -> bool {
 
 /// One planned switch: how to apply it and how to describe it.
 pub(super) struct FailoverTarget {
-    pub selection: Option<RouteSelection>,
+    selection: RouteSelection,
+    effort: Option<String>,
     pub spec: String,
     pub label: String,
+}
+
+/// Keep only registry-approved routes whose target can serve a policy effort.
+/// Remote clients use registry capabilities here; the server rechecks its runtime.
+pub fn qualify_failover_routes(
+    routes: Vec<crate::provider::ModelRoute>,
+    runtime: Option<&dyn crate::provider::Provider>,
+    current: Option<&str>,
+) -> Vec<(crate::provider::ModelRoute, Option<String>)> {
+    let Some(policy) = best_fit_router::Policy::load() else {
+        return Vec::new();
+    };
+    routes
+        .into_iter()
+        .filter_map(|route| {
+            let effort = policy.failover_effort(&route, runtime, current)?;
+            Some((route, effort))
+        })
+        .collect()
 }
 
 fn describe_route(route: &crate::provider::ModelRoute) -> String {
@@ -106,21 +126,26 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     let routes = policy.failover_routes(source, &all_routes);
     // Every entry point consumes the canonical candidate order.
     let source_key = jcode_provider_core::route_pool_key(&source.api_method);
+    let provider = agent.provider_handle();
+    let current = agent.provider_reasoning_effort();
     routes
         .iter()
-        .find(|route| {
+        .filter(|route| {
             let spec = RouteSelection::from_model_route(route).routed_model_spec();
             (policy.requires_authenticated()
                 || crate::provider::MultiProvider::is_failover_route_pool_approved(&spec))
                 && jcode_provider_core::route_pool_key(&route.api_method) != source_key
         })
-        .map(|route| {
+        .find_map(|route| {
+            let effort =
+                policy.failover_effort(route, Some(provider.as_ref()), current.as_deref())?;
             let selection = RouteSelection::from_model_route(route);
-            FailoverTarget {
+            Some(FailoverTarget {
                 spec: selection.routed_model_spec(),
-                selection: Some(selection),
+                selection,
+                effort,
                 label: describe_route(route),
-            }
+            })
         })
 }
 
@@ -155,13 +180,24 @@ pub(super) fn set_route_recording_pin(
 ) -> anyhow::Result<()> {
     let policy = best_fit_router::Policy::load()
         .ok_or_else(|| anyhow::anyhow!("missing or invalid routing policy"))?;
-    anyhow::ensure!(
-        agent.model_routes().iter().any(|route| {
-            policy.registry_approved(route) && RouteSelection::from_model_route(route) == *selection
-        }),
-        "requested route is not registry approved"
-    );
+    let provider = agent.provider_handle();
+    let current = agent.provider_reasoning_effort();
+    let effort = agent
+        .model_routes()
+        .iter()
+        .find_map(|route| {
+            if RouteSelection::from_model_route(route) != *selection {
+                return None;
+            }
+            policy.failover_effort(route, Some(provider.as_ref()), current.as_deref())
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("requested route is not registry approved or has no compatible effort")
+        })?;
     agent.set_route_selection(selection)?;
+    if let Some(effort) = effort {
+        agent.set_validated_reasoning_effort(&effort)?;
+    }
     record_manual_pin(agent, selection, automatic);
     Ok(())
 }
@@ -225,15 +261,23 @@ pub(super) fn restore_manual_pin(agent: &mut Agent, event_tx: &mpsc::UnboundedSe
     };
     if until.is_none() && current_spec(agent) != spec {
         let policy = best_fit_router::Policy::load();
-        let route = agent.model_routes().into_iter().find(|r| {
-            policy
-                .as_ref()
-                .is_some_and(|policy| policy.registry_approved(r))
-                && RouteSelection::from_model_route(r).routed_model_spec() == spec
+        let provider = agent.provider_handle();
+        let current = agent.provider_reasoning_effort();
+        let route = agent.model_routes().into_iter().find_map(|route| {
+            if RouteSelection::from_model_route(&route).routed_model_spec() != spec {
+                return None;
+            }
+            let effort = policy.as_ref()?.failover_effort(
+                &route,
+                Some(provider.as_ref()),
+                current.as_deref(),
+            )?;
+            Some((route, effort))
         });
-        if let Some(route) = route {
+        if let Some((route, effort)) = route {
             let target = FailoverTarget {
-                selection: Some(RouteSelection::from_model_route(&route)),
+                selection: RouteSelection::from_model_route(&route),
+                effort,
                 label: describe_route(&route),
                 spec: spec.clone(),
             };
@@ -271,9 +315,9 @@ pub(super) fn apply_failover_target(
     target: &FailoverTarget,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
-    match target.selection.as_ref() {
-        Some(selection) => agent.set_route_selection(selection)?,
-        None => agent.set_model(&target.spec)?,
+    agent.set_route_selection(&target.selection)?;
+    if let Some(effort) = target.effort.as_deref() {
+        agent.set_validated_reasoning_effort(effort)?;
     }
     agent.reset_provider_session();
     crate::telemetry::record_model_switch();
@@ -500,7 +544,7 @@ mod tests {
             from_label: "OpenAI (a)".into(),
             to_provider: "openai".into(),
             to_label: "OpenAI (b)".into(),
-            target_route: Some("openai-oauth@b:gpt-6.1-sol".into()),
+            target_route: Some("openai-oauth@b:fixture-backup-model".into()),
             reason: "usage limit".into(),
             estimated_input_chars: 0,
             estimated_input_tokens: 0,
@@ -550,9 +594,9 @@ mod tests {
         }
         fn model(&self) -> String {
             if *self.on_openai.lock().unwrap() {
-                "gpt-6.1-sol".into()
+                "fixture-backup-model".into()
             } else {
-                "claude-opus-5-5".into()
+                "fixture-source-model".into()
             }
         }
         fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
@@ -565,7 +609,7 @@ mod tests {
         fn model_routes(&self) -> Vec<ModelRoute> {
             vec![
                 ModelRoute {
-                    model: "claude-opus-5-5".into(),
+                    model: "fixture-source-model".into(),
                     provider: "Claude".into(),
                     api_method: "anthropic-api".into(),
                     available: true,
@@ -574,7 +618,7 @@ mod tests {
                     usage: None,
                 },
                 ModelRoute {
-                    model: "gpt-6.1-sol".into(),
+                    model: "fixture-backup-model".into(),
                     provider: "OpenAI".into(),
                     api_method: "openai-api".into(),
                     available: true,
@@ -672,7 +716,7 @@ mod tests {
                 assert_eq!(user_messages, 1, "the user message must not be duplicated");
                 assert!(events.iter().any(|event| matches!(
                     event,
-                    ServerEvent::ModelChanged { model, error: None, .. } if model == "gpt-6.1-sol"
+                    ServerEvent::ModelChanged { model, error: None, .. } if model == "fixture-backup-model"
                 )));
                 assert!(events.iter().any(|event| matches!(
                     event,

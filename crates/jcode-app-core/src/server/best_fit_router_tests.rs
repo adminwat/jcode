@@ -3,6 +3,8 @@ use jcode_provider_core::{RouteCheapnessEstimate, RouteCostConfidence, RouteCost
 
 const POLICY: &str = include_str!("best_fit_router_fixture.json");
 
+include!("best_fit_router_effort_tests.rs");
+
 fn route(
     model: &str,
     api: &str,

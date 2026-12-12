@@ -132,6 +132,10 @@ fn test_restore_failover_payload_preserves_images_without_duplicates() {
 
 #[test]
 fn test_local_failed_fallback_switch_disarms_pending_turn() {
+    with_remote_failover_policy(local_failed_fallback_switch_disarms_pending_turn);
+}
+
+fn local_failed_fallback_switch_disarms_pending_turn() {
     let mut app = create_failing_model_switch_test_app();
     assert!(app.offer_fallback_after_error("credentials expired"));
     app.pending_turn = true;
@@ -347,7 +351,26 @@ impl Provider for SwitchableMockProvider {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self {
+            active_provider: StdArc::new(StdMutex::new(
+                self.active_provider.lock().unwrap().clone(),
+            )),
+        })
+    }
+
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        let mut route = openai_oauth_route("gpt-5.4");
+        route.api_method = "openai-oauth@openai-fox".to_string();
+        vec![route]
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        vec!["low"]
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        anyhow::ensure!(effort == "low", "unexpected effort: {effort}");
+        Ok(())
     }
 
     fn set_model(&self, route: &str) -> Result<()> {
@@ -746,7 +769,9 @@ fn create_login_smoke_model_app() -> App {
 }
 
 #[derive(Clone)]
-struct FailingModelSwitchProvider;
+struct FailingModelSwitchProvider {
+    probe: bool,
+}
 
 #[async_trait::async_trait]
 impl Provider for FailingModelSwitchProvider {
@@ -781,11 +806,21 @@ impl Provider for FailingModelSwitchProvider {
     }
 
     fn set_model(&self, _model: &str) -> Result<()> {
-        anyhow::bail!("credentials expired")
+        anyhow::ensure!(self.probe, "credentials expired");
+        Ok(())
+    }
+
+    fn available_efforts(&self) -> Vec<&'static str> {
+        vec!["low"]
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        anyhow::ensure!(effort == "low", "unexpected effort: {effort}");
+        Ok(())
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self { probe: true })
     }
 }
 
@@ -794,7 +829,7 @@ fn create_failing_model_switch_test_app() -> App {
     clear_persisted_test_ui_state();
     crate::tui::ui::clear_test_render_state_for_tests();
 
-    let provider: Arc<dyn Provider> = Arc::new(FailingModelSwitchProvider);
+    let provider: Arc<dyn Provider> = Arc::new(FailingModelSwitchProvider { probe: false });
     let rt = tokio::runtime::Runtime::new().unwrap();
     let registry = rt.block_on(crate::tool::Registry::new(provider.clone()));
     let mut app = App::new_for_test_harness(provider, registry);
@@ -929,8 +964,20 @@ impl Provider for DualMethodMockProvider {
         Ok(())
     }
 
+    fn available_efforts(&self) -> Vec<&'static str> {
+        vec!["low"]
+    }
+
+    fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        anyhow::ensure!(effort == "low", "unexpected effort: {effort}");
+        Ok(())
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self {
+            api_method: StdArc::new(StdMutex::new(self.api_method.lock().unwrap().clone())),
+            applied: StdArc::default(),
+        })
     }
 }
 
@@ -956,7 +1003,7 @@ fn create_dual_method_test_app() -> (App, StdArc<StdMutex<Option<String>>>) {
 
 #[test]
 fn test_turn_error_offers_same_model_oauth_fallback() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         let (mut app, _applied) = create_dual_method_test_app();
 
         app.handle_turn_error(
@@ -978,7 +1025,7 @@ fn test_turn_error_offers_same_model_oauth_fallback() {
 
 #[test]
 fn test_apply_fallback_offer_switches_route_and_resends() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         let (mut app, applied) = create_dual_method_test_app();
 
         app.handle_turn_error("Anthropic API error (401 Unauthorized): invalid x-api-key");
@@ -1006,7 +1053,7 @@ fn test_apply_fallback_offer_no_offer_is_noop() {
 
 #[test]
 fn test_fallback_uses_live_local_credential_over_stale_route() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         let (mut app, _) = create_dual_method_test_app();
         app.session.route_api_method = Some("claude-oauth".to_string());
 
@@ -1029,15 +1076,15 @@ fn test_fallback_uses_live_local_credential_over_stale_route() {
 
 #[test]
 fn test_fallback_uses_remote_openai_credential_over_stale_route() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         let (mut app, _) = create_dual_method_test_app();
         app.is_remote = true;
         app.remote_provider_name = Some("OpenAI".to_string());
-        app.remote_provider_model = Some("gpt-6-astra".to_string());
+        app.remote_provider_model = Some("gpt-5.4".to_string());
         app.remote_model_options = ["openai-api", "openai-oauth"]
             .into_iter()
             .map(|method| crate::provider::ModelRoute {
-                model: "gpt-6-astra".to_string(),
+                model: "gpt-5.4".to_string(),
                 provider: "OpenAI".to_string(),
                 api_method: method.to_string(),
                 available: true,
@@ -1116,48 +1163,4 @@ fn test_fallback_remote_without_credential_preserves_route_metadata() {
     });
 }
 
-#[test]
-fn test_local_failover_revalidates_runtime_source_pool_at_expiry() {
-    for (initial_provider, source_key, exclude) in [
-        ("claude", "anthropic-api", false),
-        ("openai", "openai:openai-otter", true),
-    ] {
-        with_temp_jcode_home(|| {
-            write_test_config(
-                "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
-            );
-            let (mut app, active_provider) = create_switchable_test_app(initial_provider);
-            // Deliberately stale metadata must not override runtime identity.
-            app.session.route_api_method = Some("claude-oauth@stale-account".into());
-            let prompt = crate::provider::ProviderFailoverPrompt {
-                from_provider: "stale-provider".into(),
-                from_label: "Previous account".into(),
-                to_provider: "openai".into(),
-                to_label: "OpenAI fox".into(),
-                target_route: Some("openai-oauth@openai-fox:gpt-5.4".into()),
-                reason: "OAuth usage exhausted".into(),
-                estimated_input_chars: 400,
-                estimated_input_tokens: 100,
-            };
-            app.handle_turn_error(failover_error_message(&prompt));
-            assert!(app.pending_provider_failover.is_some());
-            let mut pool = crate::auth::account_pool::AccountPool::load();
-            pool.members.retain(|member| member != source_key);
-            if exclude {
-                pool.excluded.push(source_key.into());
-            }
-            pool.save().unwrap();
-            app.pending_provider_failover.as_mut().unwrap().deadline =
-                Instant::now() - Duration::from_secs(1);
-            app.maybe_progress_provider_failover_countdown();
-            assert_eq!(active_provider.lock().unwrap().as_str(), initial_provider);
-            assert!(!app.pending_turn);
-            assert!(app.pending_provider_failover.is_none());
-            assert!(app.display_messages.iter().any(|message| {
-                message
-                    .content
-                    .contains("Source is no longer in the auto-switch pool")
-            }));
-        });
-    }
-}
+include!("part_03.rs");
