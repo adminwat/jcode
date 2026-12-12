@@ -31,7 +31,8 @@ impl State {
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 pub(crate) async fn refresh_for_routing() {
-    let _ = snapshot_with(STATE.get_or_init(Mutex::default), fetch, false).await;
+    let snapshot = snapshot_with(STATE.get_or_init(Mutex::default), fetch, false).await;
+    drop(snapshot);
 }
 static STARTUP_PUBLISHER: OnceLock<crate::usage::AccountUsageStartupPublisher> = OnceLock::new();
 

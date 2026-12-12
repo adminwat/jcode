@@ -337,7 +337,15 @@ pub(super) async fn best_fit_swarm_model(
     let tier = class.tier;
     if let Some(model) = policy.env_override(tier) {
         let routes = live_routes(req_session_id, sessions, provider_template).await;
-        let model = resolve_registry_model(&model, &routes).ok()?;
+        let model = match resolve_registry_model(&model, &routes) {
+            Ok(model) => model,
+            Err(err) => {
+                crate::logging::debug(&format!(
+                    "best_fit_swarm_model env override resolution failed: {err}"
+                ));
+                return None;
+            }
+        };
         bf::telemetry(serde_json::json!({
             "event": "swarm_dispatch", "session_id": req_session_id, "tier": tier,
             "route": model, "billing": "env_override", "source": "env_override",

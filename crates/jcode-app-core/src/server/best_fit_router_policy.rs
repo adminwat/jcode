@@ -92,7 +92,8 @@ impl Policy {
                             Some(AuthenticatedAccount {
                                 method: account_pool::default_route_for_key(&key)?.to_string(),
                                 #[cfg(test)]
-                                plan: account_pool::subscription_label(&key).unwrap_or_default(),
+                                plan: account_pool::subscription_label(&key)
+                                    .unwrap_or_else(String::new),
                                 headroom: {
                                     let windows =
                                         account_remaining_quota(login.provider, Some(&login.label));

@@ -159,3 +159,14 @@ fn authenticated_pipeline_mutations_are_falsifiable() {
     let unauth_candidates = with_unauth.candidate_routes(None, &[unauthenticated_route]);
     assert!(unauth_candidates.is_empty(), "baseline: unauthenticated route excluded from candidates");
 }
+
+#[tokio::test]
+async fn routing_refresh_and_plan_label_sanitization() {
+    crate::server::account_usage::refresh_for_routing().await;
+    let (policy, _) = paid_fixture();
+    assert!(policy.requires_authenticated());
+    for account in &policy.authenticated_accounts {
+        assert!(!account.plan.contains('\0'));
+    }
+}
+
