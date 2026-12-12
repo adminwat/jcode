@@ -33,6 +33,7 @@ pub(crate) use tokio_tungstenite::tungstenite::Message as WsMessage;
 pub(crate) use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 static JCODE_HOME_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+mod policy;
 
 pub(crate) fn short_runtime_dir(name: String) -> std::path::PathBuf {
     #[cfg(unix)]
@@ -76,10 +77,7 @@ impl TestEnvGuard {
         // No telemetry: a concurrency lease finishing at runtime shutdown otherwise recreates
         // telemetry_concurrency_v2/ after the TempDir is removed, leaking one dir per test.
         std::fs::write(temp_home.path().join("no_telemetry"), b"")?;
-        std::fs::write(
-            temp_home.path().join("routing-policy.json"),
-            include_str!("../../fixtures/directive-policy.json"),
-        )?;
+        policy::write(temp_home.path())?;
         let prev_home = std::env::var_os("JCODE_HOME");
         let prev_policy = std::env::var_os("JCODE_ROUTING_POLICY");
         let prev_runtime_dir = std::env::var_os("JCODE_RUNTIME_DIR");
