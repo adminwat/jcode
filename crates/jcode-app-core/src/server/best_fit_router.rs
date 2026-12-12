@@ -23,10 +23,15 @@ struct ModelCapabilityPolicy {
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 pub(crate) const PARENT_TIER: &str = "deep_architecture";
+#[cfg(test)]
 pub(crate) const SWARM_TIER: &str = "parallel_shard";
+#[cfg(test)]
 pub(crate) const CODE_TIER: &str = "code_execution";
+#[cfg(test)]
 pub(crate) const LOCAL_TIER: &str = "lightweight_local";
+#[cfg(test)]
 pub(crate) const ALL_TIERS: [&str; 4] = [PARENT_TIER, CODE_TIER, SWARM_TIER, LOCAL_TIER];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -87,16 +92,28 @@ use budget::{SPAWN_CAPABILITY, SPAWN_STEP_UNIT, TOOL_CALL_STEP_UNIT, TURN_STEP_U
 pub(crate) use budget::{account_remaining_quota, gate_spawn, meter_turn};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SpawnClass {
-    pub tier: &'static str,
+pub(crate) struct SpawnClass<'a> {
+    pub tier: &'a str,
     pub mutating: bool,
     pub reason: String,
     pub files: Vec<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Policy {
     raw: Value,
     models: HashMap<(String, String), ModelCapabilityPolicy>,
+    authenticated_accounts: Vec<AuthenticatedAccount>,
+}
+
+#[derive(Clone)]
+struct AuthenticatedAccount {
+    method: String,
+    label: String,
+    active: bool,
+    #[cfg(test)]
+    plan: String,
+    headroom: Option<f64>,
 }
 
 fn strs(v: &Value, ptr: &str) -> Vec<String> {
@@ -532,7 +549,9 @@ impl Policy {
     }
 
     fn max_local(&self) -> usize {
-        self.num(&format!("/tiers/{LOCAL_TIER}/max_concurrent_local"))
+        self.tier_names()
+            .filter_map(|tier| self.num(&format!("/tiers/{tier}/max_concurrent_local")))
+            .max()
             .unwrap_or(1) as usize
     }
 
@@ -648,11 +667,11 @@ pub(crate) fn release_local_slot(worker: &str) {
 
 /// Outcome of a tiered dispatch.
 #[derive(Debug, Clone)]
-pub(crate) struct Dispatch {
+pub(crate) struct Dispatch<'a> {
     pub route: ModelRoute,
     pub billing: Billing,
-    pub tier: &'static str,
-    pub requested_tier: &'static str,
+    pub tier: &'a str,
+    pub requested_tier: &'a str,
     pub sticky: bool,
     pub over_budget: bool,
     pub payload_tokens: u64,
@@ -688,17 +707,17 @@ pub(crate) fn dispatch_event(
     })
 }
 
-/// Full 4-tier dispatch: classify the spawn prompt, apply breakers, budget,
+/// Registry-defined dispatch: classify the spawn prompt, apply breakers, budget,
 /// local slot limits and payload escalation, spilling a full/cold local tier
 /// to its `spill_to` tier. Records slot holder pid and metered spend.
-pub(crate) fn dispatch(
-    policy: &Policy,
+pub(crate) fn dispatch<'a>(
+    policy: &'a Policy,
     session_id: &str,
     prompt: &str,
     routes: &[ModelRoute],
     probe: &dyn Fn(&ModelRoute) -> bool,
     pid: u32,
-) -> Option<Dispatch> {
+) -> Option<Dispatch<'a>> {
     let requested_tier = policy.classify_spawn(prompt);
     let payload_tokens = policy.estimate_tokens(prompt);
     let approved = approved_profiles();
@@ -714,7 +733,7 @@ pub(crate) fn dispatch(
         return Some(Dispatch {
             route: r.clone(),
             billing,
-            tier: PARENT_TIER,
+            tier: requested_tier,
             requested_tier,
             sticky: true,
             over_budget: false,
@@ -729,7 +748,11 @@ pub(crate) fn dispatch(
         let open: HashSet<String> = st.breakers.keys().cloned().collect();
         let held = st.local_slots.len();
         let mut tier = requested_tier;
+        let mut visited = HashSet::new();
         loop {
+            if !visited.insert(tier) {
+                return None;
+            }
             let mut excluded = open.clone();
             if let Ok(mut map) = pins().lock()
                 && let Some(entry) = map.get_mut(&(session_id.to_string(), tier.to_string()))
@@ -835,39 +858,26 @@ fn empty_stop_failover_with_policy(
     if matching.next().is_some() {
         return None;
     }
-    let metadata = policy
-        .models
-        .get(&(current.provider.clone(), current.model.clone()))?;
-    let failed_providers: HashSet<&str> = routes
+    let failure_key = |route: &ModelRoute| {
+        if policy.requires_authenticated() {
+            jcode_provider_core::route_pool_key(&route.api_method)
+                .unwrap_or_else(|| route.api_method.clone())
+        } else {
+            route.provider.clone()
+        }
+    };
+    let failed_providers: HashSet<String> = routes
         .iter()
         .filter(|r| excluded.contains(&route_id(r)))
-        .map(|r| r.provider.as_str())
-        .chain(std::iter::once(current.provider.as_str()))
+        .map(&failure_key)
+        .chain(std::iter::once(failure_key(current)))
         .collect();
     policy
-        .rank(
-            PARENT_TIER,
-            routes,
-            &approved_profiles(),
-            (0, &metadata.capabilities),
-            excluded,
-            &local_probe,
-        )
+        .failover_routes(current, routes)
         .into_iter()
-        .find(|(r, _)| {
-            !failed_providers.contains(r.provider.as_str())
-                && policy
-                    .models
-                    .get(&(r.provider.clone(), r.model.clone()))
-                    .is_some_and(|candidate| {
-                        candidate.context_window >= metadata.context_window
-                            && metadata
-                                .task_profiles
-                                .iter()
-                                .all(|profile| candidate.task_profiles.contains(profile))
-                    })
+        .find(|route| {
+            !excluded.contains(&route_id(route)) && !failed_providers.contains(&failure_key(route))
         })
-        .map(|(r, _)| r.clone())
 }
 
 #[cfg(test)]

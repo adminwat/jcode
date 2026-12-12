@@ -3,6 +3,9 @@ use super::*;
 #[test]
 fn registry_membership_gates_pinned_dispatch_and_catalogs() {
     with_tmp_state(|| {
+        let home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        home.write_env_file("anthropic.env", "ANTHROPIC_API_KEY", "fixture-only-catalog")
+            .unwrap();
         let mut raw: Value = serde_json::from_str(POLICY).unwrap();
         raw["phases"]["startup_phase"] = serde_json::json!("planning");
         raw["phases"]["startup_effort_normalization"] =
@@ -12,6 +15,7 @@ fn registry_membership_gates_pinned_dispatch_and_catalogs() {
             "telemetry_event": "model_preferences_reconciled"
         });
         let mut candidates = routes();
+        candidates[2].api_method = "anthropic-api".into();
         let selected = candidates[2].clone();
         let mut unknown = selected.clone();
         unknown.model = format!("{}-{}", selected.model, std::process::id());
@@ -58,6 +62,7 @@ fn registry_membership_gates_pinned_dispatch_and_catalogs() {
         assert_ne!(picked.route.model, selected.model);
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("policy.json");
+        raw["invariants"]["dynamic_model_registry"]["require_authenticated"] = Value::Bool(true);
         std::fs::write(&path, raw.to_string()).unwrap();
         let previous = std::env::var_os("JCODE_ROUTING_POLICY");
         jcode_base::env::set_var("JCODE_ROUTING_POLICY", &path);

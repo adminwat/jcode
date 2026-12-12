@@ -30,6 +30,9 @@ impl State {
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+pub(crate) async fn refresh_for_routing() {
+    let _ = snapshot_with(STATE.get_or_init(Mutex::default), fetch, false).await;
+}
 static STARTUP_PUBLISHER: OnceLock<crate::usage::AccountUsageStartupPublisher> = OnceLock::new();
 
 /// Bind publication to the real listener generation. This only captures local

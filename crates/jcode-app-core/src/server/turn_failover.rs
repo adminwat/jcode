@@ -17,9 +17,6 @@ use jcode_provider_core::FailoverDecision;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 
-/// Distinct accounts to try after the first failure before giving up.
-const MAX_SERVER_FAILOVERS: usize = 3;
-
 /// Whether `error` is the kind of failure the account router should handle.
 fn error_wants_failover(error: &str) -> bool {
     if crate::provider::parse_failover_prompt_message(error).is_some() {
@@ -75,7 +72,7 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
                 }));
             }
         }
-        for tier in best_fit_router::ALL_TIERS {
+        for tier in policy.tier_names() {
             if best_fit_router::step_down(&policy, agent.session_id(), tier, reason) {
                 best_fit_router::telemetry(serde_json::json!({
                     "event": "step_down", "session_id": agent.session_id(), "tier": tier, "reason": reason,
@@ -83,64 +80,38 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
             }
         }
     }
-    if !super::provider_control::automatic_failover_source_is_pool_member(agent) {
+    let policy = best_fit_router::Policy::load()?;
+    if !policy.requires_authenticated()
+        && !super::provider_control::automatic_failover_source_is_pool_member(agent)
+    {
         return None;
     }
-    // A transient timeout or rate limit does not revoke an explicit user pick.
+    // Account exhaustion permits a capability-matched rotation.
     if best_fit_router::manual_pin(agent.session_id()).is_some() {
-        if !jcode_provider_core::error_looks_like_credential_failure(error) {
+        if !jcode_provider_core::error_looks_like_credential_failure(error)
+            && !(policy.requires_authenticated() && jcode_provider_core::is_rate_limit_error(error))
+        {
             return None;
         }
         best_fit_router::clear_manual_pin(agent.session_id());
     }
-    let policy = best_fit_router::Policy::load()?;
-    let routes: Vec<_> = agent
-        .model_routes()
-        .into_iter()
-        .filter(|route| policy.registry_approved(route))
-        .collect();
-    let route_for_spec = |spec: &str| {
-        routes
-            .iter()
-            .filter(|route| route.available)
-            .find(|route| RouteSelection::from_model_route(route).routed_model_spec() == spec)
-    };
-
-    // The provider router already chose an exact target. Honor it.
-    if let Some(prompt) = crate::provider::parse_failover_prompt_message(error)
-        && let Some(spec) = prompt.target_route.as_deref()
-        && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
-    {
-        let route = route_for_spec(spec)?;
-        return Some(FailoverTarget {
-            selection: Some(RouteSelection::from_model_route(route)),
-            spec: spec.to_string(),
-            label: describe_route(route),
-        });
-    }
-
-    // Otherwise use the same shared ranking the TUI uses.
-    let current_api_method = agent.session_route_api_method().unwrap_or_default();
-    let source_key = jcode_provider_core::route_pool_key(&current_api_method);
-    let pool = crate::auth::account_pool::AccountPool::load();
-    let ranked = jcode_provider_core::rank_fallback_routes(
-        &routes,
-        &agent.provider_model(),
-        &agent.provider_name(),
-        &current_api_method,
-        crate::provider::FallbackPickOptions {
-            credential_failure: true,
-            rate_limit_failure: jcode_provider_core::is_rate_limit_error(error),
-            retry_after_secs: None,
-        },
-        &pool.ordered_members(),
-    );
-    ranked
-        .into_iter()
-        .map(|index| &routes[index])
+    let all_routes = agent.model_routes();
+    let current_method = agent.session_route_api_method();
+    let source = all_routes.iter().find(|route| {
+        route.model == agent.provider_model()
+            && current_method
+                .as_ref()
+                .is_none_or(|method| method == &route.api_method)
+    })?;
+    let routes = policy.failover_routes(source, &all_routes);
+    // Every entry point consumes the canonical candidate order.
+    let source_key = jcode_provider_core::route_pool_key(&source.api_method);
+    routes
+        .iter()
         .find(|route| {
             let spec = RouteSelection::from_model_route(route).routed_model_spec();
-            crate::provider::MultiProvider::is_failover_route_pool_approved(&spec)
+            (policy.requires_authenticated()
+                || crate::provider::MultiProvider::is_failover_route_pool_approved(&spec))
                 && jcode_provider_core::route_pool_key(&route.api_method) != source_key
         })
         .map(|route| {
@@ -278,10 +249,13 @@ pub(super) fn restore_manual_pin(agent: &mut Agent, event_tx: &mpsc::UnboundedSe
     }
     // Status line is advisory; a closed client channel just drops it. It carries the
     // recorded trigger so no switch is ever silent: `... [via rate_limit_429]`.
+    let policy = best_fit_router::Policy::load();
     let mut detail = best_fit_router::selection_status(
         agent.session_id(),
         &current_spec(agent),
-        best_fit_router::PARENT_TIER,
+        policy
+            .as_ref()
+            .map_or("", |policy| policy.classify_spawn("")),
     );
     if let Some((trigger, _)) = best_fit_router::last_trigger(agent.session_id()) {
         detail.push_str(&format!(" [via {trigger}]"));
@@ -472,11 +446,8 @@ pub(super) async fn retry_turn_with_server_failover(
     response_schema: Option<serde_json::Value>,
 ) -> anyhow::Result<()> {
     agent.validate_server_turn(lease)?;
-    let mut attempts = 0;
+    let mut attempted = std::collections::HashSet::from([current_spec(agent)]);
     while let Err(error) = &result {
-        if attempts >= MAX_SERVER_FAILOVERS {
-            break;
-        }
         let message = crate::util::format_error_chain(error);
         // Only retry a turn whose last persisted message is still the
         // request (user prompt or tool results). Never re-ask after the
@@ -484,9 +455,13 @@ pub(super) async fn retry_turn_with_server_failover(
         if agent.last_message_role() != Some(crate::message::Role::User) {
             break;
         }
+        super::account_usage::refresh_for_routing().await;
         let Some(target) = pick_failover_target(agent, &message) else {
             break;
         };
+        if !attempted.insert(target.spec.clone()) {
+            break;
+        }
         if let Err(switch_error) = apply_failover_target(agent, &target, &event_tx) {
             crate::logging::warn(&format!(
                 "Server account failover to {} failed: {switch_error}",
@@ -495,7 +470,6 @@ pub(super) async fn retry_turn_with_server_failover(
             break;
         }
         best_fit_router::record_trigger(agent.session_id(), "rate_limit_429", &target.spec);
-        attempts += 1;
         result = agent
             .continue_turn_after_failover(
                 lease,
@@ -589,15 +563,26 @@ mod tests {
             Ok(())
         }
         fn model_routes(&self) -> Vec<ModelRoute> {
-            vec![ModelRoute {
-                model: "gpt-6.1-sol".into(),
-                provider: "OpenAI".into(),
-                api_method: "openai-api".into(),
-                available: true,
-                detail: String::new(),
-                cheapness: None,
-                usage: None,
-            }]
+            vec![
+                ModelRoute {
+                    model: "claude-opus-5-5".into(),
+                    provider: "Claude".into(),
+                    api_method: "anthropic-api".into(),
+                    available: true,
+                    detail: String::new(),
+                    cheapness: None,
+                    usage: None,
+                },
+                ModelRoute {
+                    model: "gpt-6.1-sol".into(),
+                    provider: "OpenAI".into(),
+                    api_method: "openai-api".into(),
+                    available: true,
+                    detail: String::new(),
+                    cheapness: None,
+                    usage: None,
+                },
+            ]
         }
         fn fork(&self) -> Arc<dyn Provider> {
             Arc::new(self.clone())
@@ -606,17 +591,20 @@ mod tests {
 
     #[test]
     fn usage_limit_switches_pool_account_and_retries_same_turn() {
-        let _guard = crate::storage::lock_test_env();
+        let fixture = best_fit_router::QuotaFixture::new();
+        fixture.configure_routes(
+            &TwoAccountProvider {
+                on_openai: Arc::new(StdMutex::new(false)),
+                calls: Arc::new(StdMutex::new(Vec::new())),
+            }
+            .model_routes(),
+        );
         // Serialize process-wide environment outside the asynchronous runtime.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("test runtime")
             .block_on(async {
-                let home = tempfile::tempdir().unwrap();
-                let prev_home = std::env::var_os("JCODE_HOME");
-                crate::env::set_var("JCODE_HOME", home.path());
-                crate::config::Config::invalidate_cache();
                 let pool = crate::auth::account_pool::AccountPool {
                     members: vec!["anthropic-api".into(), "openai-api".into()],
                     ..Default::default()
@@ -670,11 +658,6 @@ mod tests {
                             })
                     })
                     .count();
-                match prev_home {
-                    Some(value) => crate::env::set_var("JCODE_HOME", value),
-                    None => crate::env::remove_var("JCODE_HOME"),
-                }
-                crate::config::Config::invalidate_cache();
 
                 assert!(
                     result.is_ok(),
@@ -700,17 +683,20 @@ mod tests {
 
     #[test]
     fn server_initiated_turns_always_use_account_router() {
-        let _guard = crate::storage::lock_test_env();
+        let fixture = best_fit_router::QuotaFixture::new();
+        fixture.configure_routes(
+            &TwoAccountProvider {
+                on_openai: Arc::new(StdMutex::new(false)),
+                calls: Arc::new(StdMutex::new(Vec::new())),
+            }
+            .model_routes(),
+        );
         // Serialize process-wide environment outside the asynchronous runtime.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("test runtime")
             .block_on(async {
-                let home = tempfile::tempdir().unwrap();
-                let prev_home = std::env::var_os("JCODE_HOME");
-                crate::env::set_var("JCODE_HOME", home.path());
-                crate::config::Config::invalidate_cache();
                 let pool = crate::auth::account_pool::AccountPool {
                     members: vec!["anthropic-api".into(), "openai-api".into()],
                     ..Default::default()
@@ -744,11 +730,6 @@ mod tests {
                 )
                 .await;
                 let calls = provider.calls.lock().unwrap().clone();
-                match prev_home {
-                    Some(value) => crate::env::set_var("JCODE_HOME", value),
-                    None => crate::env::remove_var("JCODE_HOME"),
-                }
-                crate::config::Config::invalidate_cache();
 
                 assert!(result.is_ok(), "worker turn should fail over: {result:?}");
                 assert_eq!(
@@ -760,7 +741,14 @@ mod tests {
 
     #[test]
     fn disabled_clients_keep_the_original_error() {
-        let _guard = crate::storage::lock_test_env();
+        let fixture = best_fit_router::QuotaFixture::new();
+        fixture.configure_routes(
+            &TwoAccountProvider {
+                on_openai: Arc::new(StdMutex::new(false)),
+                calls: Arc::new(StdMutex::new(Vec::new())),
+            }
+            .model_routes(),
+        );
         // Serialize process-wide environment outside the asynchronous runtime.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

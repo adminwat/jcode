@@ -5,6 +5,7 @@ fn picker_shared_loader_rejects_missing_admission_metadata() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("policy.json");
     let mut raw: Value = serde_json::from_str(POLICY).unwrap();
+    raw["invariants"]["dynamic_model_registry"]["require_authenticated"] = Value::Bool(true);
     raw["phases"]["startup_phase"] = serde_json::json!("planning");
     raw["phases"]["startup_effort_normalization"] =
         serde_json::json!({"require_registry_approved": true});

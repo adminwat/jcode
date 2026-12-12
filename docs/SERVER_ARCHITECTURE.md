@@ -10,6 +10,8 @@ See also:
 
 Startup routing, model catalog picker policy, and failover selection consume the canonical routing policy effort ladder. Missing or invalid admission and local-preference policy fails closed. Startup and catalog refresh reconcile persisted model preferences against registry admission, replacing unapproved primary preferences with the registry primary and clearing unapproved background preferences while preserving unrelated settings. Reconciliation emits the policy-defined telemetry event.
 
+With `require_authenticated`, shared registry admission projects every authenticated account, including free tiers and paid subscriptions. Startup, interactive turns, subagents, and failover share candidate admission and registry-weighted ranking by quota headroom, context capacity, and reference cost. Unknown quota remains eligible, while exhausted or invalid quota is excluded. Failover preserves source capabilities, task profiles, and context capacity. `scripts/real_provider_smoke.sh` invokes the normal runtime with tools disabled, so it shares routing and failover rather than providing a separate probe dispatcher, and rejects nonzero exits, any stderr, or an unexpected response.
+
 Reload acceptance checks ping, subscription acknowledgement, registry-approved catalog selection, and rejects warning/error protocol responses and startup stderr banners. Conversational compaction uses the policy's prefix-relative working-token ceiling and deep-reclaim target, preserving the static prompt prefix and retaining the context safety ceiling.
 
 ## Overview
