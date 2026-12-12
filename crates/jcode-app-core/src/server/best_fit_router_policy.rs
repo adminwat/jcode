@@ -516,7 +516,13 @@ impl Policy {
             .get(&(route.provider.clone(), route.model.clone()))?
             .supported_effort_levels;
         let supported = match runtime {
-            Some(provider) => route.supported_effort_levels(provider).ok()?,
+            Some(provider) => match route.supported_effort_levels(provider) {
+                Ok(levels) => levels,
+                Err(error) => {
+                    crate::logging::debug(&format!("Failover route effort unavailable: {error}"));
+                    return None;
+                }
+            },
             None => registered.clone(),
         };
         if supported.is_empty() && registered.is_empty() {

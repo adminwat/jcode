@@ -89,9 +89,25 @@ impl Agent {
                 .iter()
                 .filter_map(|route| {
                     let policy = policy.as_ref().filter(|p| p.registry_approved(route))?;
-                    let supported = route.supported_effort_levels(self.provider.as_ref()).ok()?;
+                    let supported = match route.supported_effort_levels(self.provider.as_ref()) {
+                        Ok(levels) => levels,
+                        Err(error) => {
+                            crate::logging::debug(&format!(
+                                "Startup route effort unavailable: {error}"
+                            ));
+                            return None;
+                        }
+                    };
                     let supported = policy.startup_effort_levels(supported)?;
-                    let mut value = serde_json::to_value(route).ok()?;
+                    let mut value = match serde_json::to_value(route) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            crate::logging::warn(&format!(
+                                "Could not encode startup route: {error}"
+                            ));
+                            return None;
+                        }
+                    };
                     value["supported_effort_levels"] = serde_json::json!(supported);
                     value["registry_approved"] = serde_json::json!(true);
                     Some(value)
