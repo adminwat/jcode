@@ -20,6 +20,47 @@ impl Agent {
     }
 
     pub(crate) async fn ensure_startup_context(&mut self) -> anyhow::Result<()> {
+        let routing_policy = crate::server::turn_failover::best_fit_router::Policy::load();
+        anyhow::ensure!(
+            crate::server::turn_failover::best_fit_router::policy_path().is_none()
+                || routing_policy.is_some(),
+            "Missing or invalid authenticated account policy"
+        );
+        if routing_policy.is_some_and(|policy| policy.requires_authenticated()) {
+            crate::server::account_usage::refresh_for_routing().await;
+        }
+        if let Some(policy) = crate::server::turn_failover::best_fit_router::Policy::load()
+            && policy.requires_authenticated()
+        {
+            let catalog = self.provider.model_routes();
+            let source = catalog.iter().find(|route| {
+                route.model == self.provider.model()
+                    && self
+                        .session_route_api_method()
+                        .is_none_or(|method| method == route.api_method)
+            });
+            let routes = policy.candidate_routes(source, &catalog);
+            let current = routes.iter().any(|route| {
+                route.model == self.provider.model()
+                    && self
+                        .session_route_api_method()
+                        .is_none_or(|method| method == route.api_method)
+            });
+            if !current {
+                anyhow::ensure!(
+                    !self.user_selected_model()
+                        && !std::env::var("JCODE_MODEL_PINNED")
+                            .is_ok_and(|value| !value.trim().is_empty()),
+                    "Selected route is not an authenticated account with remaining quota"
+                );
+                let route = routes.first().ok_or_else(|| {
+                    anyhow::anyhow!("No authenticated account has verified remaining quota")
+                })?;
+                self.set_model_from_startup_routing(
+                    &crate::provider::RouteSelection::from_model_route(route).routed_model_spec(),
+                )?;
+            }
+        }
         self.session.ensure_active_directive()?;
         self.registry
             .compaction()
@@ -101,6 +142,7 @@ impl Agent {
         let model_pinned = self.user_selected_model()
             || std::env::var("JCODE_MODEL_PINNED").is_ok_and(|m| !m.trim().is_empty());
 
+        let mut selected_route = None;
         let supported = if model_pinned {
             self.provider
                 .available_efforts()
@@ -111,12 +153,15 @@ impl Agent {
             let policy = crate::server::turn_failover::best_fit_router::Policy::load()
                 .ok_or_else(|| anyhow::anyhow!("missing or invalid routing policy"))?;
             let routes = self.provider.model_routes();
-            let route = routes
+            let candidates = policy.candidate_routes(None, &routes);
+            let route = candidates
                 .iter()
-                .find(|route| policy.registry_approved(route) && route.model == model)
+                .find(|route| route.model == model)
                 .ok_or_else(|| {
                     anyhow::anyhow!("startup routing model is not registry approved: {model}")
                 })?;
+            selected_route =
+                Some(crate::provider::RouteSelection::from_model_route(route).routed_model_spec());
             route.supported_effort_levels(self.provider.as_ref())?
         };
         anyhow::ensure!(
@@ -127,8 +172,8 @@ impl Agent {
             "startup routing effort is incompatible with target capabilities"
         );
 
-        if !model_pinned && model != self.provider.model() {
-            self.set_model_from_startup_routing(&model)?;
+        if let Some(route) = selected_route {
+            self.set_model_from_startup_routing(&route)?;
             logging::info(&format!("startup routing: model -> {model}"));
         }
 

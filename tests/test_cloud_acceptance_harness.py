@@ -28,6 +28,7 @@ class Reports(unittest.TestCase):
         self.assertIn('.env("JCODE_ROUTING_POLICY", home_dir.join("routing-policy.json"))', source)
         self.assertRegex(source, r'\.env\(\s*"JCODE_ROUTING_POLICY",\s*self\.home_dir\.join\("routing-policy.json"\),?\s*\)')
         self.assertIn('policy["models"] = serde_json::json!([model])', source)
+        self.assertEqual(source.count('.env("OPENAI_COMPAT_API_KEY", "windows-lifecycle-test-key")'), 2)
 
     def test_agent_handoff_anchors_both_policy_namespaces(self):
         script = (SCRIPTS / "test_cloud_move_agent_e2e.sh").read_text()
@@ -87,6 +88,7 @@ class Reports(unittest.TestCase):
             for side in ("local", "cloud"):
                 home = fixture.root / f"{side}-home"
                 policy = json.loads((home / "routing-policy.json").read_text())
+                self.assertTrue(policy["invariants"]["dynamic_model_registry"]["require_authenticated"])
                 self.assertTrue(policy["invariants"]["directive"]["reject_summary_mode_change"])
                 self.assertTrue(policy["phases"]["startup_effort_normalization"]["require_registry_approved"])
                 self.assertEqual(policy["phases"]["local_preferences"]["unapproved_primary"], "registry_primary")

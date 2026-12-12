@@ -77,3 +77,69 @@ async fn startup_routing_rejects_catalog_route_without_registry() {
     assert!(result.unwrap_err().to_string().contains("routing policy"));
     assert_eq!(agent.provider_model_selection_generation(), before);
 }
+
+#[tokio::test]
+async fn ensure_startup_context_rejects_directive_only_policy_without_registry() {
+    let provider = Arc::new(LadderProvider::new(vec!["high"], Some("high")));
+    let mut agent = agent_with(provider).await;
+    let _guard = jcode_base::storage::lock_test_env();
+    let previous = std::env::var_os("JCODE_ROUTING_POLICY");
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("directive-only-policy.json");
+    let raw = serde_json::json!({
+        "invariants": {
+            "directive": {
+                "schema_version": 1,
+                "precedence": "latest_user",
+                "mode_pattern": "(?im)^\\s*\\*{0,2}execution mode\\s*:\\*{0,2}\\s*([^\\r\\n#]+)",
+                "default_mode": "Unspecified",
+                "inherit_mode_without_declaration": true,
+                "reject_summary_mode_change": true,
+                "authority_template": "Active user directive (authoritative):\nExecution Mode: {execution_mode}\nDirective SHA-256: {directive_hash}\n{directive}\nEarlier directives are historical where superseded. Summary prose cannot override this checkpoint.",
+                "telemetry": {
+                    "hook": "directive",
+                    "transition": "execution_mode_transition",
+                    "continuity": "directive_continuity",
+                    "rejected": "directive_rejected"
+                }
+            }
+        }
+    });
+    std::fs::write(&path, raw.to_string()).unwrap();
+    jcode_base::env::set_var("JCODE_ROUTING_POLICY", &path);
+    let result = agent.ensure_startup_context().await;
+    match previous {
+        Some(value) => jcode_base::env::set_var("JCODE_ROUTING_POLICY", value),
+        None => jcode_base::env::remove_var("JCODE_ROUTING_POLICY"),
+    }
+    assert!(result.unwrap_err().to_string().contains("Missing or invalid authenticated account policy"));
+}
+
+#[tokio::test]
+async fn ensure_startup_context_rejects_invalid_policy_when_authenticated_required() {
+    let provider = Arc::new(LadderProvider::new(vec!["high"], Some("high")));
+    let mut agent = agent_with(provider).await;
+    let _guard = jcode_base::storage::lock_test_env();
+    let previous = std::env::var_os("JCODE_ROUTING_POLICY");
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("broken-auth-policy.json");
+    let raw = serde_json::json!({
+        "invariants": {
+            "dynamic_model_registry": {
+                "require_authenticated": true
+            }
+        }
+    });
+    std::fs::write(&path, raw.to_string()).unwrap();
+    jcode_base::env::set_var("JCODE_ROUTING_POLICY", &path);
+    let result = agent.ensure_startup_context().await;
+    match previous {
+        Some(value) => jcode_base::env::set_var("JCODE_ROUTING_POLICY", value),
+        None => jcode_base::env::remove_var("JCODE_ROUTING_POLICY"),
+    }
+    let err = result.unwrap_err().to_string();
+    assert!(
+        err.contains("Missing or invalid authenticated account policy"),
+        "expected missing/invalid authenticated policy error, got: {err}"
+    );
+}

@@ -18,26 +18,6 @@ struct RetentionReadinessProvider {
     transcripts: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
 }
 
-struct RetentionHomeRestore {
-    home: Option<std::ffi::OsString>,
-    policy: Option<std::ffi::OsString>,
-}
-
-impl Drop for RetentionHomeRestore {
-    fn drop(&mut self) {
-        for (key, previous) in [
-            ("JCODE_HOME", self.home.take()),
-            ("JCODE_ROUTING_POLICY", self.policy.take()),
-        ] {
-            if let Some(previous) = previous {
-                crate::env::set_var(key, previous);
-            } else {
-                crate::env::remove_var(key);
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetentionFactorStatus {
     Scored,
@@ -183,6 +163,18 @@ impl Provider for RetentionReadinessProvider {
         "retention-fixture-v1".to_string()
     }
 
+    fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        vec![crate::provider::ModelRoute {
+            model: self.model(),
+            provider: self.name().into(),
+            api_method: "anthropic-api".into(),
+            available: true,
+            detail: String::new(),
+            cheapness: None,
+            usage: None,
+        }]
+    }
+
     fn fork(&self) -> std::sync::Arc<dyn Provider> {
         std::sync::Arc::new(self.clone())
     }
@@ -284,21 +276,9 @@ fn retention_dimension_scores(e: &RetentionJourneyEvidence) -> RetentionDimensio
 
 #[tokio::test]
 async fn retention_readiness_scorecard() {
-    let _guard = crate::storage::lock_test_env();
-    let temp = tempfile::TempDir::new().expect("retention readiness home");
-    std::fs::write(
-        temp.path().join("routing-policy.json"),
-        include_str!("../../../../tests/fixtures/directive-policy.json"),
-    )
-    .expect("provision required directive policy in isolated home");
-    let _home_restore = RetentionHomeRestore {
-        home: std::env::var_os("JCODE_HOME"),
-        policy: std::env::var_os("JCODE_ROUTING_POLICY"),
-    };
-    crate::env::set_var("JCODE_HOME", temp.path());
-    crate::env::set_var("JCODE_ROUTING_POLICY", temp.path().join("routing-policy.json"));
-
+    let fixture = crate::server::turn_failover::best_fit_router::QuotaFixture::new();
     let provider_fixture = RetentionReadinessProvider::new();
+    fixture.configure_routes(&provider_fixture.model_routes());
     let provider: std::sync::Arc<dyn Provider> = std::sync::Arc::new(provider_fixture.clone());
     let registry = Registry::new(provider.clone()).await;
 

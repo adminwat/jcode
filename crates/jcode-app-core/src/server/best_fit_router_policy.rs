@@ -1,5 +1,22 @@
 use super::*;
 
+fn authenticated_quota_headroom(
+    authenticated: bool,
+    windows: impl Iterator<Item = f64>,
+) -> Option<f64> {
+    if !authenticated {
+        return None;
+    }
+    let mut minimum: Option<f64> = None;
+    for remaining in windows {
+        if !remaining.is_finite() || !(0.0..=1.0).contains(&remaining) || remaining == 0.0 {
+            return None;
+        }
+        minimum = Some(minimum.map_or(remaining, |old| old.min(remaining)));
+    }
+    minimum
+}
+
 impl Policy {
     pub(crate) fn from_json(text: &str) -> Option<Self> {
         let raw: Value = match serde_json::from_str(text) {
@@ -38,26 +55,97 @@ impl Policy {
                 return None;
             }
         }
-        Some(Self { raw, models })
+        Some(Self {
+            raw,
+            models,
+            authenticated_accounts: Vec::new(),
+        })
     }
 
     /// Re-read on each call: the file is small and edits must apply without a restart.
     pub(crate) fn load() -> Option<Self> {
         match std::fs::read_to_string(policy_path()?) {
-            Ok(text) => Self::from_json(&text).filter(|policy| {
-                policy
-                    .raw
-                    .pointer("/invariants/dynamic_model_registry/require_registry_approved")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-                    && policy
+            Ok(text) => Self::from_json(&text)
+                .filter(|policy| {
+                    policy
                         .raw
-                        .pointer("/phases/startup_effort_normalization/require_registry_approved")
+                        .pointer("/invariants/dynamic_model_registry/require_registry_approved")
                         .and_then(Value::as_bool)
                         == Some(true)
-                    && policy.picker_startup_contract().is_ok()
-                    && policy.reconciliation_event().is_ok()
-            }),
+                        && policy
+                            .raw
+                            .pointer(
+                                "/phases/startup_effort_normalization/require_registry_approved",
+                            )
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                        && policy.picker_startup_contract().is_ok()
+                        && policy.reconciliation_event().is_ok()
+                })
+                .map(|mut policy| {
+                    use crate::auth::account_pool;
+                    policy.authenticated_accounts = account_pool::oauth_logins()
+                        .into_iter()
+                        .filter_map(|login| {
+                            let key = account_pool::account_key(login.provider, Some(&login.label));
+                            Some(AuthenticatedAccount {
+                                method: account_pool::default_route_for_key(&key)?.to_string(),
+                                #[cfg(test)]
+                                plan: account_pool::subscription_label(&key)
+                                    .unwrap_or_else(String::new),
+                                headroom: {
+                                    let windows =
+                                        account_remaining_quota(login.provider, Some(&login.label));
+                                    if windows.values().any(|value| {
+                                        !value.is_finite() || !(0.0..=1.0).contains(value)
+                                    }) {
+                                        Some(f64::NAN)
+                                    } else {
+                                        windows.values().copied().reduce(f64::min)
+                                    }
+                                },
+                                label: login.label,
+                                active: login.active,
+                            })
+                        })
+                        .collect();
+                    let status = crate::auth::AuthStatus::check_fast_nonblocking();
+                    for descriptor in crate::provider_catalog::login_providers() {
+                        if status.state_for_provider(*descriptor)
+                            != crate::auth::AuthState::Available
+                        {
+                            continue;
+                        }
+                        let Some(method) = account_pool::default_route_for_key(descriptor.id)
+                        else {
+                            continue;
+                        };
+                        let method = match descriptor.target {
+                            crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(
+                                profile,
+                            ) => {
+                                format!("openai-compatible:{}", profile.id)
+                            }
+                            _ => method.to_string(),
+                        };
+                        if policy
+                            .authenticated_accounts
+                            .iter()
+                            .any(|account| account.method == method)
+                        {
+                            continue;
+                        }
+                        policy.authenticated_accounts.push(AuthenticatedAccount {
+                            method: method.to_string(),
+                            label: String::new(),
+                            active: true,
+                            #[cfg(test)]
+                            plan: String::new(),
+                            headroom: None,
+                        });
+                    }
+                    policy
+                }),
             Err(_) => None,
         }
     }
@@ -179,24 +267,21 @@ impl Policy {
     }
 
     /// Spawn prompt -> tier.
-    pub(crate) fn classify_spawn(&self, prompt: &str) -> &'static str {
+    pub(crate) fn classify_spawn(&self, prompt: &str) -> &str {
         self.classify_spawn_detail(prompt).tier
     }
 
     /// Spawn prompt -> tier plus telemetry facts. A read-only marker
     /// ("do not edit", "read-only") wins, then a whole-word mutating marker,
     /// else read-only by file count. Read-only never yields `code_execution`.
-    pub(crate) fn classify_spawn_detail(&self, prompt: &str) -> SpawnClass {
+    pub(crate) fn classify_spawn_detail(&self, prompt: &str) -> SpawnClass<'_> {
         let p = prompt.to_lowercase();
-        let tier = |k: &str, d: &'static str| -> &'static str {
-            let want = self
-                .raw
+        let tier = |k: &str| {
+            self.raw
                 .pointer(&format!("/swarm_classification/{k}"))
-                .and_then(Value::as_str);
-            ALL_TIERS
-                .into_iter()
-                .find(|t| Some(*t) == want)
-                .unwrap_or(d)
+                .and_then(Value::as_str)
+                .filter(|name| self.tier(name).is_some())
+                .unwrap_or("")
         };
         let re = match self
             .raw
@@ -233,10 +318,7 @@ impl Policy {
         };
         if let Some(m) = mutating {
             return SpawnClass {
-                tier: match tier("mutating_tier", CODE_TIER) {
-                    t if t == LOCAL_TIER => CODE_TIER,
-                    t => t,
-                },
+                tier: tier("mutating_tier"),
                 mutating: true,
                 reason: format!("mutating_marker:{m}"),
                 files,
@@ -250,17 +332,17 @@ impl Policy {
         });
         let (t, reason) = if !files.is_empty() && files.len() <= small {
             (
-                tier("small_read_only_tier", LOCAL_TIER),
+                tier("small_read_only_tier"),
                 format!("{why};files<={small}"),
             )
         } else {
             (
-                tier("read_only_tier", SWARM_TIER),
+                tier("read_only_tier"),
                 format!("{why};files={}", files.len()),
             )
         };
         SpawnClass {
-            tier: if t == CODE_TIER { SWARM_TIER } else { t },
+            tier: t,
             mutating: false,
             reason,
             files,
@@ -283,9 +365,16 @@ impl Policy {
             .unwrap_or(1.5)
     }
 
-    pub(crate) fn spill_to(&self, tier: &str) -> Option<&'static str> {
+    pub(crate) fn tier_names(&self) -> impl Iterator<Item = &str> {
+        self.raw["tiers"]
+            .as_object()
+            .into_iter()
+            .flat_map(|tiers| tiers.keys().map(String::as_str))
+    }
+
+    pub(crate) fn spill_to(&self, tier: &str) -> Option<&str> {
         let want = self.tier(tier)?.get("spill_to")?.as_str()?;
-        ALL_TIERS.into_iter().find(|t| *t == want)
+        self.tier(want).map(|_| want)
     }
 
     pub(crate) fn allowed(&self, b: Billing) -> bool {
@@ -313,12 +402,132 @@ impl Policy {
         None
     }
 
+    pub(crate) fn preserves_requirements(&self, source: &ModelRoute, target: &ModelRoute) -> bool {
+        let Some(source) = self
+            .models
+            .get(&(source.provider.clone(), source.model.clone()))
+        else {
+            return false;
+        };
+        self.models
+            .get(&(target.provider.clone(), target.model.clone()))
+            .is_some_and(|target| {
+                target.context_window >= source.context_window
+                    && source
+                        .capabilities
+                        .iter()
+                        .all(|item| target.capabilities.contains(item))
+                    && source
+                        .task_profiles
+                        .iter()
+                        .all(|item| target.task_profiles.contains(item))
+            })
+    }
+
+    pub(crate) fn failover_routes(
+        &self,
+        source: &ModelRoute,
+        routes: &[ModelRoute],
+    ) -> Vec<ModelRoute> {
+        self.candidate_routes(Some(source), routes)
+    }
+
+    pub(crate) fn candidate_routes(
+        &self,
+        source: Option<&ModelRoute>,
+        routes: &[ModelRoute],
+    ) -> Vec<ModelRoute> {
+        self.candidate_route_refs(source, routes)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    fn candidate_route_refs<'a>(
+        &self,
+        source: Option<&ModelRoute>,
+        routes: &'a [ModelRoute],
+    ) -> Vec<&'a ModelRoute> {
+        let mut routes: Vec<_> = routes
+            .iter()
+            .filter(|route| {
+                source.is_none_or(|source| self.preserves_requirements(source, route))
+                    && self.registry_approved(route)
+            })
+            .collect();
+        routes.sort_by(|a, b| self.compare_routes(a, b));
+        routes
+    }
+
+    pub(crate) fn compare_routes(&self, a: &ModelRoute, b: &ModelRoute) -> std::cmp::Ordering {
+        let score = |route: &ModelRoute| {
+            let weight = |name: &str| {
+                self.raw
+                    .pointer(&format!(
+                        "/invariants/dynamic_model_registry/ranking_weights/{name}"
+                    ))
+                    .and_then(Value::as_f64)
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .unwrap_or(0.0)
+            };
+            weight("quota_headroom") * self.paid_headroom(route).unwrap_or(0.0)
+                + weight("context_window") * self.context_window(route).unwrap_or(0) as f64
+                - weight("reference_cost")
+                    * route
+                        .cheapness
+                        .as_ref()
+                        .and_then(|cost| cost.estimated_reference_cost_micros)
+                        .unwrap_or(0) as f64
+        };
+        score(b)
+            .total_cmp(&score(a))
+            .then_with(|| a.api_method.cmp(&b.api_method))
+            .then_with(|| a.model.cmp(&b.model))
+    }
+
     pub(crate) fn registry_approved(&self, route: &ModelRoute) -> bool {
         route.available
+            && (!self.requires_authenticated() || self.paid_headroom(route).is_some())
             && self
                 .models
                 .get(&(route.provider.clone(), route.model.clone()))
                 .is_some_and(|metadata| metadata.approved && !metadata.deprecated)
+    }
+
+    pub(crate) fn requires_authenticated(&self) -> bool {
+        self.raw
+            .pointer("/invariants/dynamic_model_registry/require_authenticated")
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+
+    pub(crate) fn authenticated_headroom(&self, route: &ModelRoute) -> Option<f64> {
+        let (base, label) = route
+            .api_method
+            .split_once('@')
+            .map_or((route.api_method.as_str(), None), |(base, label)| {
+                (base, Some(label))
+            });
+        let matches: Vec<_> = self
+            .authenticated_accounts
+            .iter()
+            .filter(|account| {
+                jcode_provider_core::ModelRouteApiMethod::parse(base)
+                    == jcode_provider_core::ModelRouteApiMethod::parse(&account.method)
+                    && label.map_or(account.active, |label| label == account.label)
+            })
+            .collect();
+        matches
+            .into_iter()
+            .filter_map(|account| match account.headroom {
+                None => Some(0.0),
+                Some(value) => authenticated_quota_headroom(true, [value].into_iter()),
+            })
+            .max_by(f64::total_cmp)
+    }
+
+    pub(crate) fn paid_headroom(&self, route: &ModelRoute) -> Option<f64> {
+        self.authenticated_headroom(route)
     }
 
     pub(super) fn supports_tools(&self, route: &ModelRoute) -> bool {
@@ -358,13 +567,14 @@ impl Policy {
             .unwrap_or(0);
         // Payload-aware escalation: window must be >= estimated tokens * multiplier.
         let need_ctx = min_ctx.max((payload_tokens as f64 * self.escalation()).ceil() as u64);
-        let deep = t.get("rank").and_then(Value::as_str) == Some("highest_reasoning_then_context");
-        let mut out: Vec<_> = routes
-            .iter()
-            .filter(|r| r.available && !excluded.contains(&route_id(r)))
-            .filter(|r| self.registry_approved(r))
+        self.candidate_route_refs(None, routes)
+            .into_iter()
+            .filter(|r| !excluded.contains(&route_id(r)))
             .map(|r| (r, self.classify(r, approved)))
-            .filter(|(_, b)| self.allowed(*b) && prefer.iter().any(|p| p == b.as_str()))
+            .filter(|(_, b)| {
+                self.requires_authenticated()
+                    || (self.allowed(*b) && prefer.iter().any(|p| p == b.as_str()))
+            })
             .filter(|(r, _)| !need_tools || self.supports_tools(r))
             .filter(|(r, _)| self.context_window(r).is_some_and(|c| c >= need_ctx))
             .filter(|(r, _)| {
@@ -388,35 +598,31 @@ impl Policy {
             })
             // A local route is only eligible while its endpoint answers within 2s.
             .filter(|(r, b)| *b != Billing::Local || probe(r))
-            .collect();
-        let pos = |b: Billing| {
-            prefer
-                .iter()
-                .position(|p| p == b.as_str())
-                .unwrap_or(usize::MAX)
-        };
-        let cost = |r: &ModelRoute| {
-            r.cheapness
-                .as_ref()
-                .and_then(|c| c.estimated_reference_cost_micros)
-                .unwrap_or(0)
-        };
-        out.sort_by(|(ra, ba), (rb, bb)| {
-            pos(*ba).cmp(&pos(*bb)).then_with(|| {
-                if deep {
-                    // Reasoning proxy: higher reference cost, then larger context.
-                    cost(rb)
-                        .cmp(&cost(ra))
-                        .then(self.context_window(rb).cmp(&self.context_window(ra)))
-                } else {
-                    cost(ra).cmp(&cost(rb))
-                }
-            })
-        });
-        out
+            .collect()
     }
 
     pub(crate) fn step_down_on(&self) -> Vec<String> {
         strs(&self.raw, "/stickiness/step_down_on")
+    }
+}
+
+#[cfg(test)]
+mod paid_admission_tests {
+    use super::authenticated_quota_headroom;
+
+    #[test]
+    fn paid_admission_requires_successful_nonempty_unexhausted_quota() {
+        assert_eq!(authenticated_quota_headroom(false, [0.9].into_iter()), None);
+        assert_eq!(authenticated_quota_headroom(true, [].into_iter()), None);
+        for invalid in [0.0, -0.1, 1.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                authenticated_quota_headroom(true, [0.9, invalid].into_iter()),
+                None
+            );
+        }
+        assert_eq!(
+            authenticated_quota_headroom(true, [0.8, 0.3].into_iter()),
+            Some(0.3)
+        );
     }
 }

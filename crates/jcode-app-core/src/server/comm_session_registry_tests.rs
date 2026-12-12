@@ -42,26 +42,51 @@ fn mock_registry() -> Vec<crate::provider::ModelRoute> {
     ]
 }
 
+fn resolve_fixture(
+    requested: &str,
+    routes: &[crate::provider::ModelRoute],
+) -> Result<String, String> {
+    let mut models = Vec::new();
+    for route in routes {
+        if models.iter().any(|model: &serde_json::Value| {
+            model["provider"] == route.provider && model["model"] == route.model
+        }) {
+            continue;
+        }
+        models.push(serde_json::json!({
+            "provider": route.provider, "model": route.model,
+            "approved": true, "deprecated": false, "purpose": "synthetic resolution",
+            "capabilities": ["text"], "task_profiles": ["test"],
+            "supported_effort_levels": ["low"], "context_window": 1000
+        }));
+    }
+    let policy = super::super::best_fit_router::Policy::from_json(
+        &serde_json::json!({"tiers": {}, "models": models}).to_string(),
+    )
+    .unwrap();
+    super::resolve_registry_model_with_policy(requested, routes, &policy)
+}
+
 #[test]
 fn registry_resolves_models_across_providers_from_the_live_catalog() {
     let routes = mock_registry();
     // Bare model on a non-credential-pinned route stays bare.
     assert_eq!(
-        super::resolve_registry_model("mock-alpha", &routes).unwrap(),
+        resolve_fixture("mock-alpha", &routes).unwrap(),
         "mock-alpha"
     );
     assert_eq!(
-        super::resolve_registry_model(" mock-gamma ", &routes).unwrap(),
+        resolve_fixture(" mock-gamma ", &routes).unwrap(),
         "mock-gamma"
     );
     // Account-pinned OAuth route keeps its credential.
     assert_eq!(
-        super::resolve_registry_model("mock-beta", &routes).unwrap(),
+        resolve_fixture("mock-beta", &routes).unwrap(),
         "openai-oauth@acct-one:mock-beta"
     );
     // `model@api_method` selects the exact route even when the method contains '@'.
     assert_eq!(
-        super::resolve_registry_model("mock-beta@openai-oauth@acct-two", &routes).unwrap(),
+        resolve_fixture("mock-beta@openai-oauth@acct-two", &routes).unwrap(),
         "openai-oauth@acct-two:mock-beta"
     );
 }
@@ -70,7 +95,7 @@ fn registry_resolves_models_across_providers_from_the_live_catalog() {
 fn registry_rejects_unknown_or_unavailable_models_with_the_live_list() {
     let routes = mock_registry();
     for bad in ["no-such-model", "mock-down", "mock-alpha@claude-api"] {
-        let err = super::resolve_registry_model(bad, &routes).unwrap_err();
+        let err = resolve_fixture(bad, &routes).unwrap_err();
         assert!(err.contains(&format!("'{bad}'")), "{err}");
         assert!(err.contains("Available (4)"), "{err}");
         for listed in [
@@ -86,8 +111,7 @@ fn registry_rejects_unknown_or_unavailable_models_with_the_live_list() {
         );
     }
     // The list is the registry, not a hardcoded catalog.
-    let err =
-        super::resolve_registry_model("x", &[mock_route("only-one", "P", "m", true)]).unwrap_err();
+    let err = resolve_fixture("x", &[mock_route("only-one", "P", "m", true)]).unwrap_err();
     assert!(err.ends_with("only-one@m"), "{err}");
 }
 
@@ -127,7 +151,7 @@ impl Provider for RegistryProvider {
 }
 
 #[tokio::test]
-async fn registry_delegation_spawns_requested_model_and_leaves_parent_untouched() {
+async fn registry_delegation_rejects_unverified_accounts_and_leaves_parent_untouched() {
     let _env = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
     let previous = std::env::var_os("JCODE_HOME");
@@ -202,13 +226,15 @@ async fn registry_delegation_spawns_requested_model_and_leaves_parent_untouched(
         )
     };
 
-    let child_id = spawn("mock-gamma").await.unwrap();
-    let child = sessions.read().await.get(&child_id).cloned().unwrap();
-    assert_eq!(child.lock().await.provider_model(), "mock-gamma");
-
-    let err = spawn("not-configured").await.unwrap_err().to_string();
-    assert!(err.contains("not an available configured route"), "{err}");
-    assert!(err.contains("mock-alpha@code-assist-oauth"), "{err}");
+    for requested in ["mock-gamma", "not-configured"] {
+        let err = spawn(requested).await.unwrap_err().to_string();
+        assert!(
+            err.contains("not an available configured route")
+                || err.contains("Missing or invalid authenticated paid subscription policy"),
+            "{err}"
+        );
+    }
+    assert_eq!(sessions.read().await.len(), 1);
 
     // The parent never switched model and gained no messages from delegation.
     let p = parent.lock().await;

@@ -233,8 +233,10 @@ pub(super) async fn registry_requested_model(
     sessions: &SessionAgents,
     provider_template: &Arc<dyn Provider>,
 ) -> anyhow::Result<Option<String>> {
+    let paid_only = super::best_fit_router::Policy::load()
+        .is_some_and(|policy| policy.requires_authenticated());
     let model = match requested {
-        Some(m) if registry_mode && !is_inherit_sentinel(m.trim()) => m,
+        Some(m) if (registry_mode || paid_only) && !is_inherit_sentinel(m.trim()) => m,
         // No explicit worker model: the declarative routing policy picks one.
         // Precedence: explicit arg > env override > routing-policy.json > config.toml.
         None => {
@@ -244,6 +246,7 @@ pub(super) async fn registry_requested_model(
         }
         other => return Ok(other),
     };
+    crate::server::account_usage::refresh_for_routing().await;
     let routes = live_routes(req_session_id, sessions, provider_template).await;
     resolve_registry_model(&model, &routes)
         .map(Some)
@@ -260,15 +263,27 @@ pub(super) fn resolve_registry_model(
     routes: &[jcode_provider_core::ModelRoute],
 ) -> Result<String, String> {
     let requested = requested.trim();
+    let policy = super::best_fit_router::Policy::load()
+        .ok_or("Missing or invalid authenticated account policy")?;
     // Bare model first; else `model@api_method` (api_method may itself contain '@').
+    resolve_registry_model_with_policy(requested, routes, &policy)
+}
+
+fn resolve_registry_model_with_policy(
+    requested: &str,
+    routes: &[crate::provider::ModelRoute],
+    policy: &super::best_fit_router::Policy,
+) -> Result<String, String> {
+    let requested = requested.trim();
     let (model, method) = match requested.split_once('@') {
         Some((m, api)) if !routes.iter().any(|r| r.model == requested) => (m, Some(api)),
         _ => (requested, None),
     };
-    let mut candidates = routes.iter().filter(|r| {
-        r.available && r.model == model && method.is_none_or(|api| r.api_method == api)
-    });
-    match candidates.next() {
+    let candidates = policy.candidate_routes(None, routes);
+    match candidates
+        .iter()
+        .find(|r| r.model == model && method.is_none_or(|api| r.api_method == api))
+    {
         Some(route) => {
             let pinned = format!("{}:{}", route.api_method, route.model);
             // Only pin when the api_method is a prefix the spawn path understands;
@@ -286,7 +301,7 @@ pub(super) fn resolve_registry_model(
         None => {
             let mut avail: Vec<String> = routes
                 .iter()
-                .filter(|r| r.available)
+                .filter(|r| policy.registry_approved(r))
                 .map(|r| format!("{}@{}", r.model, r.api_method))
                 .collect();
             avail.sort();
@@ -316,10 +331,21 @@ pub(super) async fn best_fit_swarm_model(
     prompt: &str,
 ) -> Option<String> {
     use super::super::turn_failover::best_fit_router as bf;
+    crate::server::account_usage::refresh_for_routing().await;
     let policy = bf::Policy::load()?;
     let class = policy.classify_spawn_detail(prompt);
     let tier = class.tier;
     if let Some(model) = policy.env_override(tier) {
+        let routes = live_routes(req_session_id, sessions, provider_template).await;
+        let model = match resolve_registry_model(&model, &routes) {
+            Ok(model) => model,
+            Err(err) => {
+                crate::logging::debug(&format!(
+                    "best_fit_swarm_model env override resolution failed: {err}"
+                ));
+                return None;
+            }
+        };
         bf::telemetry(serde_json::json!({
             "event": "swarm_dispatch", "session_id": req_session_id, "tier": tier,
             "route": model, "billing": "env_override", "source": "env_override",
@@ -335,14 +361,21 @@ pub(super) async fn best_fit_swarm_model(
         let sid = req_session_id.to_string();
         let prompt = prompt.to_string();
         move || {
-            bf::dispatch(
+            let picked = bf::dispatch(
                 &policy,
                 &sid,
                 &prompt,
                 &routes,
                 &bf::local_probe,
                 std::process::id(),
-            )
+            );
+            bf::telemetry(bf::dispatch_event(
+                &sid,
+                &policy.classify_spawn_detail(&prompt),
+                picked.as_ref(),
+                started.elapsed(),
+            ));
+            picked.map(|dispatch| dispatch.route)
         }
     })
     .await
@@ -350,13 +383,7 @@ pub(super) async fn best_fit_swarm_model(
         crate::logging::warn(&format!("best-fit pick task failed: {e}"));
         None
     });
-    bf::telemetry(bf::dispatch_event(
-        req_session_id,
-        &class,
-        picked.as_ref(),
-        started.elapsed(),
-    ));
-    let route = picked?.route;
+    let route = picked?;
     match resolve_registry_model(&bf::route_id(&route), std::slice::from_ref(&route)) {
         Ok(model) => {
             bf::record_trigger(req_session_id, "tier_route", &model);

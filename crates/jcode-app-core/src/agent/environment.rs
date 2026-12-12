@@ -114,25 +114,23 @@ impl Agent {
             let Some(policy) = bf::Policy::load() else {
                 return;
             };
+            let Ok((tier, _)) = policy.picker_startup_contract() else {
+                return;
+            };
             let approved = bf::approved_profiles();
-            let billing = provider
-                .model_routes()
-                .iter()
-                .find(|r| r.available && r.model == model)
-                .map(|r| policy.classify(r, &approved));
-            let compliant = billing.is_some_and(|b| policy.allowed(b));
+            let routes = provider.model_routes();
+            let route = routes.iter().find(|r| r.available && r.model == model);
+            let compliant = route.is_some_and(|r| policy.registry_approved(r));
+            let billing = route.map(|r| policy.classify(r, &approved));
             let billing = billing.map_or("unknown", |b| b.as_str());
-            let receipt = format!(
-                "Routes used: parent={model} ({}/{billing})",
-                bf::PARENT_TIER
-            );
+            let receipt = format!("Routes used: parent={model} ({}/{billing})", tier);
             if !compliant {
                 logging::warn(&format!(
-                    "best-fit policy: parent route not billing-eligible: {receipt}"
+                    "best-fit policy: parent route not registry-eligible: {receipt}"
                 ));
             }
             bf::telemetry(serde_json::json!({
-                "event": "turn0_parent", "session_id": session_id, "tier": bf::PARENT_TIER,
+                "event": "turn0_parent", "session_id": session_id, "tier": tier,
                 "route": model, "billing": billing, "compliant": compliant, "receipt": receipt,
             }));
         });

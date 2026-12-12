@@ -91,7 +91,7 @@ fn blocks_unapproved_metered_and_browser() {
 }
 
 #[test]
-fn deep_tier_prefers_oauth_highest_reasoning_with_tools() {
+fn deep_tier_uses_canonical_registry_order() {
     let p = Policy::from_json(POLICY).unwrap();
     let r = routes();
     let ranked = p.rank(
@@ -102,7 +102,7 @@ fn deep_tier_prefers_oauth_highest_reasoning_with_tools() {
         &HashSet::new(),
         &|_| true,
     );
-    assert_eq!(ranked[0].0.model, "m-oauth-big");
+    assert_eq!(ranked[0].0.model, "m-local");
     assert!(
         ranked
             .iter()
@@ -143,7 +143,7 @@ fn sticky_pin_then_step_down() {
     let (b, _, sticky_b) = pick(&p, "s-test", PARENT_TIER, &r, &|_| true).unwrap();
     assert_eq!(
         (a.model.as_str(), sticky_a, sticky_b),
-        ("m-oauth-big", false, true)
+        ("m-local", false, true)
     );
     assert_eq!(b.model, a.model);
     assert!(!step_down(&p, "s-test", PARENT_TIER, "server_error"));
@@ -154,7 +154,7 @@ fn sticky_pin_then_step_down() {
         step_down_reason("HTTP 429 Too Many Requests").unwrap()
     ));
     let (c, _, sticky_c) = pick(&p, "s-test", PARENT_TIER, &r, &|_| true).unwrap();
-    assert_eq!((c.model.as_str(), sticky_c), ("m-oauth-small", false));
+    assert_eq!((c.model.as_str(), sticky_c), ("m-oauth-big", false));
 }
 
 #[test]
@@ -607,10 +607,10 @@ fn step_down_exclusion_expires_after_ttl() {
     let p = Policy::from_json(POLICY).unwrap();
     let r = routes();
     let (a, _, _) = pick(&p, "s-ttl", PARENT_TIER, &r, &|_| true).unwrap();
-    assert_eq!(a.model, "m-oauth-big");
+    assert_eq!(a.model, "m-local");
     assert!(step_down(&p, "s-ttl", PARENT_TIER, "429"));
     let (b, _, _) = pick(&p, "s-ttl", PARENT_TIER, &r, &|_| true).unwrap();
-    assert_eq!(b.model, "m-oauth-small");
+    assert_eq!(b.model, "m-oauth-big");
     // Expire the exclusion: the stepped-down route is eligible again.
     {
         let mut m = pins().lock().unwrap();
@@ -623,7 +623,7 @@ fn step_down_exclusion_expires_after_ttl() {
         e.0.clear();
     }
     let (c, _, _) = pick(&p, "s-ttl", PARENT_TIER, &r, &|_| true).unwrap();
-    assert_eq!(c.model, "m-oauth-big");
+    assert_eq!(c.model, "m-local");
 }
 
 #[test]
@@ -1158,6 +1158,7 @@ fn router_and_transport_policy_resolve_the_same_file() {
     let prev = std::env::var_os("JCODE_ROUTING_POLICY");
     let tmp = std::env::temp_dir().join("jcode-policy-shared-probe.json");
     let mut doc: Value = serde_json::from_str(POLICY).unwrap();
+    doc["invariants"]["dynamic_model_registry"]["require_authenticated"] = true.into();
     doc["phases"]["startup_effort_normalization"] =
         serde_json::json!({"require_registry_approved":true});
     doc["phases"]["startup_phase"] = serde_json::json!("planning");
@@ -1184,3 +1185,4 @@ fn router_and_transport_policy_resolve_the_same_file() {
 }
 
 include!("best_fit_router_picker_tests.rs");
+include!("best_fit_router_authenticated_tests.rs");

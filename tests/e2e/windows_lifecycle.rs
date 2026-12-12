@@ -43,6 +43,8 @@ impl SpawnedWindowsServer {
         let directive: serde_json::Value =
             serde_json::from_str(include_str!("../fixtures/directive-policy.json"))?;
         policy["invariants"]["directive"] = directive["invariants"]["directive"].clone();
+        policy["invariants"]["dynamic_model_registry"]["require_authenticated"] =
+            serde_json::json!(true);
         let mut model = policy["models"][0].clone();
         model["provider"] = serde_json::json!("OpenAI-compatible");
         model["model"] = serde_json::json!("windows-e2e-model");
@@ -80,6 +82,7 @@ impl SpawnedWindowsServer {
             .env("JCODE_NO_TELEMETRY", "1")
             .env("JCODE_OPENAI_COMPAT_API_BASE", "http://127.0.0.1:9/v1")
             .env("JCODE_OPENAI_COMPAT_DEFAULT_MODEL", "windows-e2e-model")
+            .env("OPENAI_COMPAT_API_KEY", "windows-lifecycle-test-key")
             .env("JCODE_OPENAI_COMPAT_LOCAL_ENABLED", "1")
             .env("JCODE_DEBUG_CONTROL", "1")
             .env("JCODE_TEMP_SERVER", "1")
@@ -120,6 +123,7 @@ impl SpawnedWindowsServer {
             .env("JCODE_NO_TELEMETRY", "1")
             .env("JCODE_OPENAI_COMPAT_API_BASE", "http://127.0.0.1:9/v1")
             .env("JCODE_OPENAI_COMPAT_DEFAULT_MODEL", "windows-e2e-model")
+            .env("OPENAI_COMPAT_API_KEY", "windows-lifecycle-test-key")
             .env("JCODE_OPENAI_COMPAT_LOCAL_ENABLED", "1")
             .env("JCODE_DEBUG_CONTROL", "1")
             .env("JCODE_TEMP_SERVER", "1")
