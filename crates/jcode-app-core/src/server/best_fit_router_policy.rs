@@ -120,6 +120,14 @@ impl Policy {
                         else {
                             continue;
                         };
+                        let method = match descriptor.target {
+                            crate::provider_catalog::LoginProviderTarget::OpenAiCompatible(
+                                profile,
+                            ) => {
+                                format!("openai-compatible:{}", profile.id)
+                            }
+                            _ => method.to_string(),
+                        };
                         if policy
                             .authenticated_accounts
                             .iter()

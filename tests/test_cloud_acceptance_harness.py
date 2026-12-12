@@ -28,6 +28,7 @@ class Reports(unittest.TestCase):
         self.assertIn('.env("JCODE_ROUTING_POLICY", home_dir.join("routing-policy.json"))', source)
         self.assertRegex(source, r'\.env\(\s*"JCODE_ROUTING_POLICY",\s*self\.home_dir\.join\("routing-policy.json"\),?\s*\)')
         self.assertIn('policy["models"] = serde_json::json!([model])', source)
+        self.assertEqual(source.count('.env("OPENAI_COMPAT_API_KEY", "windows-lifecycle-test-key")'), 2)
 
     def test_agent_handoff_anchors_both_policy_namespaces(self):
         script = (SCRIPTS / "test_cloud_move_agent_e2e.sh").read_text()

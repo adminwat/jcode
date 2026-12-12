@@ -97,6 +97,36 @@ impl Drop for QuotaFixture {
 }
 
 #[test]
+fn authenticated_compatible_credentials_use_canonical_route_identity() {
+    let fixture = QuotaFixture::new();
+    fixture
+        ._home
+        .write_env_file(
+            "openai-compatible.env",
+            "OPENAI_COMPAT_API_KEY",
+            "fixture-only",
+        )
+        .unwrap();
+    let policy = Policy::load().unwrap();
+    let route = crate::provider::ModelRoute {
+        model: "fixture-model".into(),
+        provider: "fixture-provider".into(),
+        api_method: "openai-compatible:openai-compatible".into(),
+        available: true,
+        detail: String::new(),
+        cheapness: None,
+        usage: None,
+    };
+    assert_eq!(policy.authenticated_headroom(&route), Some(0.0));
+    assert!(
+        policy
+            .authenticated_accounts
+            .iter()
+            .any(|account| { account.method == route.api_method && account.active })
+    );
+}
+
+#[test]
 fn quota_window_duration_requires_explicit_reported_duration() {
     for (label, expected) in [
         ("5h", 18000),
