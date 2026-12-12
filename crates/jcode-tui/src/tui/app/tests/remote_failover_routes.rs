@@ -113,6 +113,10 @@ fn claude_oauth_route(model: &str) -> crate::provider::ModelRoute {
 
 #[test]
 fn test_remote_account_failover_prompt_does_not_hold_or_retry_same_account() {
+    with_remote_failover_policy(remote_account_failover_prompt_does_not_hold_or_retry_same_account);
+}
+
+fn remote_account_failover_prompt_does_not_hold_or_retry_same_account() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -199,6 +203,41 @@ fn test_remote_account_failover_prompt_does_not_hold_or_retry_same_account() {
     }));
 }
 
+fn with_remote_failover_policy<T>(f: impl FnOnce() -> T) -> T {
+    with_temp_jcode_home(|| {
+        let path = std::path::PathBuf::from(std::env::var_os("JCODE_HOME").unwrap())
+            .join("routing-policy.json");
+        let _policy = EnvRestoreGuard::set("JCODE_ROUTING_POLICY", &path);
+        let mut policy: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../jcode-app-core/src/server/best_fit_router_fixture.json"
+        ))
+        .unwrap();
+        policy["phases"]["startup_effort_normalization"] =
+            serde_json::json!({"require_registry_approved": true});
+        policy["phases"]["startup_phase"] = serde_json::json!("planning");
+        policy["phases"]["local_preferences"] = serde_json::json!({
+            "unapproved_primary": "registry_primary", "unapproved_background": "clear",
+            "telemetry_event": "model_preferences_reconciled"
+        });
+        let models = policy["models"].as_array_mut().unwrap();
+        for (provider, model) in [
+            ("OpenAI", "gpt-5.4"),
+            ("OpenAI", "gpt-5.5"),
+            ("Copilot", "claude-opus-4.6"),
+            ("Anthropic", "claude-sonnet-4"),
+            ("Anthropic", "claude-opus-4"),
+        ] {
+            models.push(serde_json::json!({
+                "provider": provider, "model": model, "approved": true, "deprecated": false,
+                "purpose": "test", "capabilities": ["tools"], "task_profiles": ["general"],
+                "supported_effort_levels": ["low", "medium", "high"], "context_window": 200000
+            }));
+        }
+        std::fs::write(&path, policy.to_string()).unwrap();
+        f()
+    })
+}
+
 fn remote_exact_failover_fixture() -> (App, crate::tui::backend::RemoteConnection) {
     let mut app = create_test_app();
     app.is_remote = true;
@@ -243,7 +282,7 @@ fn remote_exact_failover_fixture() -> (App, crate::tui::backend::RemoteConnectio
 
 #[test]
 fn test_remote_failover_countdown_holds_payload_and_stages_exact_route_after_deadline() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -290,7 +329,7 @@ fn test_remote_failover_countdown_holds_payload_and_stages_exact_route_after_dea
 
 #[test]
 fn test_remote_definitive_exhaustion_immediately_stages_exact_route_not_resend() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -313,7 +352,7 @@ fn test_remote_definitive_exhaustion_immediately_stages_exact_route_not_resend()
 
 #[test]
 fn test_remote_immediate_failover_dispatches_once_and_suppresses_exhaustion_spam() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -353,7 +392,7 @@ fn test_remote_immediate_failover_dispatches_once_and_suppresses_exhaustion_spam
 
 #[test]
 fn test_remote_generic_auth_error_arms_countdown_for_exact_pool_route() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -375,7 +414,7 @@ fn test_remote_generic_auth_error_arms_countdown_for_exact_pool_route() {
 
 #[test]
 fn test_remote_failover_ignores_confirmation_before_request_is_sent() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -405,7 +444,7 @@ fn test_remote_failover_ignores_confirmation_before_request_is_sent() {
 
 #[test]
 fn test_remote_failover_stops_when_cross_route_retry_budget_is_spent() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -454,7 +493,7 @@ fn test_remote_failover_stops_when_cross_route_retry_budget_is_spent() {
 
 #[test]
 fn test_remote_manual_fallback_waits_for_request_dispatch() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"manual\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -474,7 +513,7 @@ fn test_remote_manual_fallback_waits_for_request_dispatch() {
 
 #[test]
 fn test_remote_failover_resends_only_after_exact_confirmation() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -557,7 +596,7 @@ fn test_remote_failover_resends_only_after_exact_confirmation() {
 
 #[test]
 fn test_remote_failover_control_error_releases_switch_without_retry() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -584,7 +623,7 @@ fn test_remote_failover_control_error_releases_switch_without_retry() {
 
 #[test]
 fn test_remote_failover_disconnect_does_not_wait_for_lost_confirmation() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -603,7 +642,7 @@ fn test_remote_failover_disconnect_does_not_wait_for_lost_confirmation() {
 
 #[test]
 fn test_remote_failover_confirmation_timeout_restores_prompt_once() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -626,7 +665,7 @@ fn test_remote_failover_confirmation_timeout_restores_prompt_once() {
 
 #[test]
 fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -680,7 +719,7 @@ fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() 
 
 #[test]
 fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -714,7 +753,7 @@ fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
 
 #[test]
 fn test_generic_quota_fallback_skips_exhausted_account_sibling_model() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -754,7 +793,7 @@ fn test_generic_quota_fallback_skips_exhausted_account_sibling_model() {
 
 #[test]
 fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -830,7 +869,7 @@ fn test_rejected_remote_automatic_route_retains_old_identity_and_drops_payload()
 
 #[test]
 fn test_remote_failover_esc_cancels_without_route_request_or_resend() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -852,7 +891,7 @@ fn test_remote_failover_esc_cancels_without_route_request_or_resend() {
 
 #[test]
 fn test_remote_failover_typing_and_enter_queue_instead_of_canceling() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -885,7 +924,7 @@ fn test_remote_failover_typing_and_enter_queue_instead_of_canceling() {
 
 #[test]
 fn test_cancel_image_only_failover_restores_attachments() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -915,7 +954,7 @@ fn test_cancel_image_only_failover_restores_attachments() {
 
 #[test]
 fn test_pending_failover_honors_changed_manual_configuration() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
@@ -938,6 +977,10 @@ fn test_pending_failover_honors_changed_manual_configuration() {
 /// carries the failed payload for resend.
 #[test]
 fn test_remote_auth_error_arms_fallback_offer_with_resend_payload() {
+    with_remote_failover_policy(remote_auth_error_arms_fallback_offer_with_resend_payload);
+}
+
+fn remote_auth_error_arms_fallback_offer_with_resend_payload() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -998,6 +1041,10 @@ fn test_remote_auth_error_arms_fallback_offer_with_resend_payload() {
 /// no retry notice, no stopped-poking message, no usage card.
 #[test]
 fn test_remote_usage_limit_shows_error_and_single_switch_line() {
+    with_remote_failover_policy(remote_usage_limit_shows_error_and_single_switch_line);
+}
+
+fn remote_usage_limit_shows_error_and_single_switch_line() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
@@ -1050,7 +1097,7 @@ fn test_remote_usage_limit_shows_error_and_single_switch_line() {
 /// and the masked account it switched to.
 #[test]
 fn test_remote_usage_limit_failover_collapses_into_one_line_with_account() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config("[provider]\ncross_provider_failover = \"countdown\"\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
@@ -1100,6 +1147,10 @@ fn test_remote_usage_limit_failover_collapses_into_one_line_with_account() {
 /// dispatches the resend through process_remote_followups.
 #[test]
 fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
+    with_remote_failover_policy(remote_fallback_offer_accept_stages_switch_and_resends);
+}
+
+fn remote_fallback_offer_accept_stages_switch_and_resends() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

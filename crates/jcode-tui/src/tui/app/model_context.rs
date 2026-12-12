@@ -155,7 +155,10 @@ impl App {
             crate::provider::MultiProvider::is_failover_route_pool_approved(route),
             "Target is no longer in the auto-switch pool. Use /model to switch manually."
         );
-        self.provider.set_model(route)?;
+        let (selection, effort) = self.qualified_fallback_target(route).ok_or_else(|| {
+            anyhow::anyhow!("Target has no registry-approved route with compatible effort.")
+        })?;
+        self.apply_qualified_local_fallback(&selection, effort)?;
         Ok(self.finalize_model_switch(route))
     }
 
@@ -339,11 +342,8 @@ impl App {
         self.remove_failover_countdown_message(&pending.prompt.to_label);
         if self.is_remote {
             let selection = pending.prompt.target_route.as_deref().and_then(|target| {
-                self.fallback_candidate_routes()
-                    .iter()
-                    .filter(|route| route.available)
-                    .map(crate::provider::RouteSelection::from_model_route)
-                    .find(|selection| selection.routed_model_spec() == target)
+                self.qualified_fallback_target(target)
+                    .map(|(selection, _)| selection)
             });
             let Some(selection) = selection else {
                 if let Some(payload) = pending.remote_resend {
@@ -526,18 +526,55 @@ impl App {
     }
 
     /// The model routes to consider when computing an error fallback, working in
-    /// both local and remote sessions. Mirrors the model-picker's route source so
-    /// the offered fallback matches what `/model` would show.
+    /// both local and remote sessions. Never infer routes from bare model IDs.
     fn fallback_candidate_routes(&self) -> Vec<crate::provider::ModelRoute> {
-        if self.is_remote {
-            if !self.remote_model_options.is_empty() {
-                self.remote_model_options.clone()
-            } else {
-                self.build_remote_model_routes_fallback()
-            }
+        self.qualified_fallback_routes()
+            .into_iter()
+            .map(|(route, _)| route)
+            .collect()
+    }
+
+    fn qualified_fallback_routes(&self) -> Vec<(crate::provider::ModelRoute, Option<String>)> {
+        let (routes, provider, effort) = if self.is_remote {
+            (
+                self.remote_model_options.clone(),
+                None,
+                self.remote_reasoning_effort_hint(),
+            )
         } else {
-            self.provider.model_routes()
+            (
+                self.provider.model_routes(),
+                Some(self.provider.as_ref()),
+                self.provider.reasoning_effort(),
+            )
+        };
+        jcode_app_core::server::qualify_failover_routes(routes, provider, effort.as_deref())
+    }
+
+    fn qualified_fallback_target(
+        &self,
+        spec: &str,
+    ) -> Option<(crate::provider::RouteSelection, Option<String>)> {
+        self.qualified_fallback_routes()
+            .into_iter()
+            .find_map(|(route, effort)| {
+                let selection = crate::provider::RouteSelection::from_model_route(&route);
+                (selection.routed_model_spec() == spec).then_some((selection, effort))
+            })
+    }
+
+    fn apply_qualified_local_fallback(
+        &mut self,
+        selection: &crate::provider::RouteSelection,
+        effort: Option<String>,
+    ) -> anyhow::Result<()> {
+        self.provider.set_route_selection(selection)?;
+        if let Some(effort) = effort.as_deref() {
+            self.provider.set_reasoning_effort(effort)?;
         }
+        self.session.reasoning_effort = self.provider.reasoning_effort();
+        self.session.route_api_method = Some(selection.api_method.clone());
+        Ok(())
     }
 
     /// The api_method string of the route currently in use, used to exclude the
@@ -812,8 +849,8 @@ impl App {
                 return true;
             }
         }
-        // No approved automatic target: preserve unrestricted manual choice,
-        // still ordered by the shared ranking.
+        // Manual fallback need not be in the auto-switch pool, but it still
+        // comes from the registry-approved, effort-qualified candidate set.
         let Some(&index) = ranked.first() else {
             return false;
         };
@@ -963,6 +1000,19 @@ impl App {
         let Some(offer) = self.pending_fallback_offer.take() else {
             return false;
         };
+        let spec = offer.selection.routed_model_spec();
+        let Some((selection, effort)) = self
+            .qualified_fallback_target(&spec)
+            .filter(|(selection, _)| *selection == offer.selection)
+        else {
+            if let Some(payload) = offer.remote_resend {
+                self.restore_failover_payload(payload);
+            }
+            self.set_status_notice(
+                "Fallback route is no longer approved or has no compatible effort",
+            );
+            return true;
+        };
 
         if self.is_remote {
             self.upstream_provider = None;
@@ -983,7 +1033,7 @@ impl App {
             return true;
         }
 
-        match self.provider.set_route_selection(&offer.selection) {
+        match self.apply_qualified_local_fallback(&selection, effort) {
             Ok(()) => {
                 let spec = offer.selection.routed_model_spec();
                 self.provider_session_id = None;

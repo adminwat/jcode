@@ -73,6 +73,7 @@ mod swarm_persistence;
 pub(crate) mod swarm_todo_link;
 mod swarm_watchdog;
 pub(crate) mod turn_failover;
+pub use turn_failover::qualify_failover_routes;
 mod util;
 mod worker_revive;
 

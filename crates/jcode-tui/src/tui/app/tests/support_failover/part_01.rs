@@ -653,7 +653,7 @@ fn test_handle_turn_error_failover_prompt_manual_mode_shows_system_notice() {
 
 #[test]
 fn test_handle_turn_error_failover_prompt_countdown_can_switch_and_retry() {
-    with_temp_jcode_home(|| {
+    with_remote_failover_policy(|| {
         write_test_config(
             "[provider]\ncross_provider_failover = \"countdown\"\nexhausted_usage_immediate_failover = false\n",
         );
